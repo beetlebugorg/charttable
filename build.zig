@@ -16,11 +16,14 @@ pub fn build(b: *std.Build) void {
 
     // Windows can draw with either backend: D3D12 is the default there, and
     // the Vulkan backend has a win32 surface path for a host that would rather
-    // run on the loader. Everywhere else this option has nothing to choose.
-    const GpuBackend = enum { auto, vk, d3d12 };
-    const gpu_choice = b.option(GpuBackend, "gpu", "Windows renderer backend: d3d12 (default) or vk") orelse .auto;
-    const use_d3d12 = windows and gpu_choice != .vk;
-    const use_vk = !apple and !use_d3d12;
+    // run on the loader. `gles` picks the OpenGL ES 3.0 backend on any target
+    // off Apple, for a host that draws with a GL context of its own.
+    const GpuBackend = enum { auto, vk, d3d12, gles };
+    const gpu_choice = b.option(GpuBackend, "gpu", "Renderer backend: d3d12 (Windows default), vk (default off Apple and Windows), or gles") orelse .auto;
+    if (apple and gpu_choice == .gles) @panic("-Dgpu=gles: Apple targets draw with Metal");
+    const use_gles = !apple and gpu_choice == .gles;
+    const use_d3d12 = windows and !use_gles and gpu_choice != .vk;
+    const use_vk = !apple and !use_d3d12 and !use_gles;
 
     // The library module every consumer imports (`@import("charttable")`).
     const mod = b.addModule("charttable", .{
@@ -78,6 +81,7 @@ pub fn build(b: *std.Build) void {
     ct_opts.addOption(bool, "libpng", use_libpng);
     // Which renderer src/gpu/gpu.zig selects on Windows.
     ct_opts.addOption(bool, "gpu_d3d12", use_d3d12);
+    ct_opts.addOption(bool, "gpu_gles", use_gles);
     // Where the vendored spec conformance fixtures live (absolute, so the
     // test binary finds them regardless of its own cwd). The harness skips
     // itself when the directory is absent.
@@ -133,6 +137,24 @@ pub fn build(b: *std.Build) void {
                 .{ "d3d12_overlay_frag", "shaders/d3d12/overlay.frag.hlsl" },
             };
             for (hlsl) |e| m.addAnonymousImport(e[0], .{ .root_source_file = b.path(e[1]) });
+        }
+
+        // The OpenGL ES backend (src/gpu/gpu_gles.zig). The GLSL ES rides in
+        // as source and the context compiles it at open. Every GL function
+        // comes from the host's loader, or from libEGL opened at run time for
+        // a snapshot, so the build links no GL library.
+        if (use_gles) {
+            const glsl = [_][2][]const u8{
+                .{ "gles_prelude", "shaders/gles/prelude.glsl" },
+                .{ "gles_fill_vert", "shaders/gles/fill.vert" },
+                .{ "gles_fill_frag", "shaders/gles/fill.frag" },
+                .{ "gles_pattern_vert", "shaders/gles/pattern.vert" },
+                .{ "gles_pattern_frag", "shaders/gles/pattern.frag" },
+                .{ "gles_sprite_vert", "shaders/gles/sprite.vert" },
+                .{ "gles_sprite_frag", "shaders/gles/sprite.frag" },
+                .{ "gles_sdf_frag", "shaders/gles/sdf.frag" },
+            };
+            for (glsl) |e| m.addAnonymousImport(e[0], .{ .root_source_file = b.path(e[1]) });
         }
 
         if (use_vk) {

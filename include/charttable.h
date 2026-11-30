@@ -3,7 +3,10 @@
  * One opaque handle, one mutex behind it. Every function here is safe to call
  * from any thread and is serialized internally, with ONE exception that is a
  * platform rule rather than ours: charttable_attach_surface, _render and
- * _snapshot_rgba must be called from the thread that owns the surface.
+ * _snapshot_rgba must be called from the thread that owns the surface. With
+ * an OpenGL ES context (CHARTTABLE_NATIVE_GLES_CONTEXT), _render_gles,
+ * _detach_surface and _close join them, and the context must be current on
+ * that thread for each call.
  *
  * Conventions:
  *   - Sizes and positions are LOGICAL POINTS; the library scales by the
@@ -70,12 +73,51 @@ typedef enum {
     CHARTTABLE_NATIVE_X11_WINDOW = 5,      /* charttable_x11_window*     (vk) */
     CHARTTABLE_NATIVE_ANDROID_WINDOW = 7,  /* ANativeWindow*             (vk) */
     CHARTTABLE_NATIVE_WAYLAND_SURFACE = 8, /* charttable_wayland_surface* (vk) */
-    CHARTTABLE_NATIVE_D3D12_PANEL = 10     /* no handle (d3d12 backend): the
+    CHARTTABLE_NATIVE_D3D12_PANEL = 10,    /* no handle (d3d12 backend): the
                                             * renderer makes a composition
                                             * swapchain and the host composes
                                             * it; fetch it with
                                             * charttable_d3d12_swapchain */
+    CHARTTABLE_NATIVE_GLES_CONTEXT = 11    /* charttable_gles_context* (gles
+                                            * backend, -Dgpu=gles) */
 } charttable_native_kind;
+
+/* ---- OpenGL ES (a library built with -Dgpu=gles) -------------------------
+ *
+ * charttable draws with the host's OpenGL ES 3.0 context. It creates no
+ * window, no EGLSurface and no context, and it never swaps buffers. It loads
+ * every GL function through get_proc_address, so the library links no GL
+ * library. Make the context current before attach, render, render_gles,
+ * snapshot, detach and close, on the thread that owns it.
+ *
+ * Each of those calls saves the GL state it changes and restores it before
+ * it returns: the framebuffer bindings, the viewport, the enables, the blend
+ * state, the color mask, the clear color, the program, the vertex array, the
+ * array, uniform and pixel buffer bindings, the texture and sampler of unit
+ * 0, and the pack and unpack parameters. charttable needs no depth or stencil
+ * attachment: it draws in paint order.
+ *
+ * In a library with this backend, kind CHARTTABLE_NATIVE_NONE opens libEGL at
+ * run time and makes a headless context of its own, for snapshots. */
+
+/* Return the address of the GL function `name` (for example "glDrawArrays"),
+ * or NULL. eglGetProcAddress, or QOpenGLContext::getProcAddress, does this. */
+typedef void *(*charttable_gles_get_proc)(const char *name, void *user);
+
+/* `native` for CHARTTABLE_NATIVE_GLES_CONTEXT. charttable reads it only
+ * during charttable_attach_surface. */
+typedef struct {
+    charttable_gles_get_proc get_proc_address;
+    void *user; /* passed back to get_proc_address */
+} charttable_gles_context;
+
+/* A framebuffer of the host's context. 0 names the default framebuffer.
+ * width and height are pixels. */
+typedef struct {
+    uint32_t framebuffer;
+    uint32_t width;
+    uint32_t height;
+} charttable_gles_target;
 
 /* Create the render surface. `native` is a CAMetalLayer* when kind is
  * CHARTTABLE_NATIVE_METAL_LAYER, NULL for CHARTTABLE_NATIVE_D3D12_PANEL and
@@ -261,8 +303,17 @@ int charttable_idle(charttable *);
 uint32_t charttable_pending_tiles(charttable *);
 
 /* Draw into the attached surface. Returns 1 if it drew, 0 if there was
- * nothing to draw, negative on error. */
+ * nothing to draw, negative on error. With CHARTTABLE_NATIVE_GLES_CONTEXT it
+ * draws into the framebuffer bound for drawing, at the size of the last
+ * charttable_resize times the pixel density. */
 int charttable_render(charttable *);
+
+/* OpenGL ES only. Clear `target` to the style's background and draw a frame
+ * into it. The size of the target becomes the size of the frame in pixels, so
+ * a resized framebuffer needs only a new target; call charttable_resize too,
+ * for the viewport in points. Returns 1 if it drew, CHARTTABLE_ERR_UNSUPPORTED
+ * on another backend or kind, other negative values on error. */
+int charttable_render_gles(charttable *, const charttable_gles_target *target);
 
 /* Render offscreen and copy RGBA8 (top-down, w*h*4) into dst. */
 int charttable_snapshot_rgba(charttable *, uint8_t *dst, size_t len);

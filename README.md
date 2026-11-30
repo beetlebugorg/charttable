@@ -13,7 +13,7 @@
 
 ---
 
-charttable is one Zig library behind a C ABI. It draws through Metal, Vulkan or Direct3D 12, so the same library serves macOS, iOS, Linux, Windows and Android. It does no networking. Tiles come from a local pmtiles archive, or from your code through a resource callback.
+charttable is one Zig library behind a C ABI. It draws through Metal, Vulkan or Direct3D 12, so the same library serves macOS, iOS, Linux, Windows and Android. A build with `-Dgpu=gles` draws through OpenGL ES 3.0 instead, into a framebuffer of a context the host owns. It does no networking. Tiles come from a local pmtiles archive, or from your code through a resource callback.
 
 ## Install
 
@@ -49,6 +49,21 @@ charttable_tick(ct, dt_ms);
 if (charttable_needs_redraw(ct)) charttable_render(ct);
 ```
 
+A host with its own OpenGL ES context, such as a Qt Quick `QQuickFramebufferObject`, attaches that context and draws into its framebuffer. charttable loads the GL functions through the host's loader, so the library links no GL library. It creates no window and no EGL surface, and it never swaps buffers. Each call restores the GL state it changed.
+
+```c
+static void *get_proc(const char *name, void *user) {
+    return (void *)eglGetProcAddress(name);
+}
+
+charttable_gles_context gl = { .get_proc_address = get_proc };
+charttable_attach_surface(ct, CHARTTABLE_NATIVE_GLES_CONTEXT, &gl, w_px, h_px);
+
+/* each frame, with the context current */
+charttable_gles_target t = { .framebuffer = fbo, .width = w_px, .height = h_px };
+charttable_render_gles(ct, &t);
+```
+
 The API is one opaque handle and about forty functions. A mutex inside the handle serializes them, so every call is safe from any thread. The three functions that touch the surface must be called from the thread that owns it, because the platform requires that.
 
 ## What it renders
@@ -64,7 +79,7 @@ A layer or property charttable does not support yet is skipped, and the reason g
 - **A tile is turned into triangles once.** After that, a pan, zoom or rotation draws the same geometry with a new matrix. A map sitting still uses no CPU.
 - **Restyling touches the paint stream only.** Geometry and evaluated paint sit in separate vertex streams. Changing a color, an opacity or a whole palette re-uploads the paint and leaves the geometry alone, so a day-to-night switch lands in one frame.
 - **Features appear at the zoom the style names.** Each vertex carries the zoom range it is visible in, so a feature fades in at 12.4 if the style says 12.4, not at 13.
-- **One scene, three backends.** Metal, Vulkan and D3D12 draw from the same prepared scene, so a fix in the renderer reaches all three.
+- **One scene, four backends.** Metal, Vulkan, D3D12 and OpenGL ES draw from the same prepared scene, so a fix in the renderer reaches all of them.
 
 ## Build
 
@@ -76,7 +91,7 @@ zig build lib       # libcharttable.a and the header, into zig-out
 zig build shared    # the shared library, beside it
 ```
 
-Add `-Dcodec-source` to compile libwebp and libpng in rather than link the platform copies. A cross build needs it. `-Dgpu=vk` picks the Vulkan backend on Windows, where D3D12 is the default. `-Dversion` sets what `charttable_version()` reports and what the shared library stamps into its soname. A release passes the tag, and a source build reports `0.0.0-dev`.
+Add `-Dcodec-source` to compile libwebp and libpng in rather than link the platform copies. A cross build needs it. `-Dgpu=vk` picks the Vulkan backend on Windows, where D3D12 is the default. `-Dgpu=gles` picks the OpenGL ES 3.0 backend on any target off Apple. Its tests draw with a headless context from libEGL, and skip when libEGL is absent. `-Dversion` sets what `charttable_version()` reports and what the shared library stamps into its soname. A release passes the tag, and a source build reports `0.0.0-dev`.
 
 ## Status
 
