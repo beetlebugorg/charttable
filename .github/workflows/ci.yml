@@ -11,8 +11,10 @@ on:
 # charttable builds with Zig 0.16 into libcharttable.a, libcharttable.so and the
 # C header. Every consumer takes one of those three, so CI builds all of them.
 #
-# Three jobs, because no single runner compiles the whole library:
+# Four jobs, because no single runner compiles the whole library:
 #   * build-test  — the gate. Vulkan backend, system codecs, the full test suite.
+#   * gles        — the OpenGL ES backend (-Dgpu=gles) and the full test suite,
+#                   drawn with Mesa's software renderer through a headless EGL.
 #   * macos       — the only runner that compiles the Metal backend and the ObjC
 #                   shim, and the only one that builds the demo app.
 #   * cross       — every target a release ships, so a tag does not discover a
@@ -47,6 +49,30 @@ jobs:
 
       - name: Build the shared library
         run: zig build shared
+
+  gles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The backend links no GL library. Its tests open libEGL at run time and
+      # draw with Mesa's llvmpipe on the surfaceless platform, so the runner
+      # needs no display.
+      - name: Install EGL, Mesa and the codecs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libwebp-dev libpng-dev
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build and test
+        run: zig build install test -Dgpu=gles
+
+      - name: Build the shared library
+        run: zig build shared -Dgpu=gles
 
   macos:
     runs-on: macos-latest

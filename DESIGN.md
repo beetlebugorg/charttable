@@ -94,6 +94,8 @@ charttable/
       gpu_metal.zig + metal_shim.m/.h
       gpu_vk.zig    + c_vk.zig
       gpu_d3d12.zig + c_d3d12.zig
+      gpu_gles.zig                OpenGL ES 3.0 (-Dgpu=gles): the host's
+                                  context and framebuffer, GL loaded by name
       gpu_sdl.zig   + c_sdl.zig
     raster.zig                    raster sources/layers (rework of
                                   lookout raster.zig — spec "raster" type)

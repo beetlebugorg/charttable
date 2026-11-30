@@ -81,6 +81,14 @@ pub const NativeKind = enum(c_int) {
     android_window = 7, // ANativeWindow*        (vk backend)
     wayland_surface = 8, // charttable_wayland_surface* (vk backend)
     d3d12_panel = 10, // no handle (d3d12 backend); see charttable_d3d12_swapchain
+    gles_context = 11, // charttable_gles_context* (gles backend)
+};
+
+/// `charttable_gles_target`: a framebuffer of the host's current GL context.
+pub const GlesTarget = extern struct {
+    framebuffer: u32,
+    width: u32,
+    height: u32,
 };
 
 pub const Options = extern struct {
@@ -288,12 +296,15 @@ export fn charttable_attach_surface(
     const self = locked(h) orelse return ERR_HANDLE;
     defer self.mu.unlock();
     if (w_px == 0 or h_px == 0) return ERR_ARG;
+    // A kind this backend does not know is refused here. @enumFromInt on it
+    // would be undefined behaviour.
+    const native_kind = std.enums.fromInt(gpu.NativeKind, kind) orelse return ERR_UNSUPPORTED;
     if (self.g) |*g| g.deinit();
     self.g = gpu.Gpu.init(.{
         .width = w_px,
         .height = h_px,
         .native_handle = native,
-        .native_kind = @enumFromInt(kind),
+        .native_kind = native_kind,
     }) catch {
         self.g = null;
         return ERR_SURFACE;
@@ -991,6 +1002,32 @@ export fn charttable_render(h: ?*anyopaque) callconv(.c) c_int {
     return if (drew) 1 else 0;
 }
 
+/// Draw a frame into a framebuffer of the host's OpenGL ES context, which
+/// must be current on this thread. Only for a surface attached with kind
+/// gles_context; every other backend and kind returns ERR_UNSUPPORTED. The
+/// GL state the call changes is restored before it returns.
+export fn charttable_render_gles(h: ?*anyopaque, target: ?*const GlesTarget) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    const t = target orelse return ERR_ARG;
+    if (t.width == 0 or t.height == 0) return ERR_ARG;
+    const g = if (self.g) |*g| g else return ERR_SURFACE;
+    if (comptime !@hasDecl(gpu.Gpu, "renderFramebuffer")) {
+        return ERR_UNSUPPORTED;
+    } else {
+        // A snapshot-only surface has its own context, not the host's.
+        if (g.egl != null) return ERR_UNSUPPORTED;
+        _ = self.m.update() catch return ERR_MEMORY;
+        collectMissing(self);
+        pumpResources(self);
+        syncAtlases(self);
+        _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
+        const drew = g.renderFramebuffer(self.m.uniforms(), t.framebuffer, t.width, t.height);
+        if (drew) self.m.markDrawn();
+        return if (drew) 1 else 0;
+    }
+}
+
 /// Render offscreen and copy RGBA8 (top-down, w*h*4) into `dst`.
 export fn charttable_snapshot_rgba(h: ?*anyopaque, dst: [*]u8, len: usize) callconv(.c) c_int {
     const self = locked(h) orelse return ERR_HANDLE;
@@ -1289,6 +1326,55 @@ test "capi: a loaded sprite and glyph atlas actually reach the surface" {
     }
     std.debug.print("  dark pixels (symbol + label ink): {d}\n", .{dark});
     try testing.expect(dark > 500);
+}
+
+test "capi: an OpenGL ES host context draws through charttable_render_gles" {
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
+    const target = GlesTarget{ .framebuffer = 0, .width = 64, .height = 32 };
+    if (comptime !@import("ct_build").gpu_gles) {
+        // Every other backend refuses the kind and the call.
+        var dummy: u8 = 0;
+        try testing.expectEqual(ERR_UNSUPPORTED, charttable_attach_surface(h, @intFromEnum(NativeKind.gles_context), &dummy, 64, 32));
+        try testing.expectEqual(ERR_SURFACE, charttable_render_gles(h, &target));
+    } else {
+        const host = gpu.gles.TestHost.open(64, 32) catch return error.SkipZigTest;
+        defer host.close();
+        var ctx = gpu.gles.GlesContext{ .get_proc_address = gpu.gles.TestHost.getProc, .user = host };
+        try testing.expectEqual(OK, charttable_attach_surface(h, @intFromEnum(NativeKind.gles_context), &ctx, 64, 32));
+        defer charttable_detach_surface(h);
+        try testing.expectEqual(OK, charttable_resize(h, 64, 32));
+        try testing.expectEqual(ERR_ARG, charttable_render_gles(h, null));
+
+        var spins: usize = 0;
+        while (spins < 200 and charttable_idle(h) == 0) : (spins += 1) {
+            _ = charttable_tick(h, 16);
+            @import("util/lock.zig").sleepMs(1);
+        }
+        // The host left its own content in the framebuffer.
+        host.clearTo(0, 1, 0);
+        const bound = host.boundFramebuffer();
+        const t = GlesTarget{ .framebuffer = host.fbo, .width = 64, .height = 32 };
+        try testing.expectEqual(@as(c_int, 1), charttable_render_gles(h, &t));
+        // charttable cleared it to the scene's background, and the binding
+        // the host had is the binding it gets back.
+        const bg = handle(h).?.g.?.clear;
+        const want = [4]u8{
+            @intFromFloat(@round(bg.r * 255)), @intFromFloat(@round(bg.g * 255)),
+            @intFromFloat(@round(bg.b * 255)), @intFromFloat(@round(bg.a * 255)),
+        };
+        try testing.expectEqual(want, host.pixel(10, 10));
+        try testing.expectEqual(bound, host.boundFramebuffer());
+
+        // A snapshot on the host's context draws into a framebuffer of its
+        // own and leaves the host's alone.
+        host.clearTo(0, 1, 0);
+        var snap: [64 * 32 * 4]u8 = undefined;
+        try testing.expectEqual(OK, charttable_snapshot_rgba(h, &snap, snap.len));
+        try testing.expectEqualSlices(u8, &want, snap[0..4]);
+        try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, host.pixel(10, 10));
+    }
 }
 
 test "capi: a bad style is refused and the old one stands" {
