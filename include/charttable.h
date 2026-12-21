@@ -170,6 +170,10 @@ const char *charttable_style_diagnostics(charttable *, size_t *out_len);
 int charttable_add_source_pmtiles(charttable *, const char *name,
                                   const char *path);
 
+/* How many archives a source name holds now, for a host that reports "opened
+ * N charts". 0 for an unknown name. */
+uint32_t charttable_source_archive_count(charttable *, const char *name);
+
 /* Set one paint property from a JSON fragment ("#ff0000", 0.5, or a whole
  * expression). A color or opacity the layer applies uniformly refills the
  * paint stream and never re-lays-out: returns 1 when it was served that way,
