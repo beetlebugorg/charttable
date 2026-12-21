@@ -277,7 +277,14 @@ pub fn build(b: *std.Build) void {
             // EMPTY framework search path — passing --sysroot does not fill it,
             // because the compiler reads the sysroot for headers and libraries
             // only. Metal, QuartzCore and Foundation live here.
-            if (apple) m.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sr, "System/Library/Frameworks" }) });
+            //
+            // The framework path is given from the SDK root. `zig build
+            // --sysroot` puts the sysroot in front of it, once, for both the
+            // compile (-F) and the link. A path with the sysroot joined in
+            // gets the prefix a second time and finds nothing. The include
+            // path above stays joined: the compiler uses an absolute -isystem
+            // as it is.
+            if (apple) m.addSystemFrameworkPath(.{ .cwd_relative = "/System/Library/Frameworks" });
         }
         if (use_webp or use_libpng) {
             // The sources are fetched by the package manager (build.zig.zon) and
