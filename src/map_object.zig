@@ -40,6 +40,9 @@ const cameras = @import("camera.zig");
 const types = @import("scene/types.zig");
 const clock = @import("util/clock.zig");
 const gpu = @import("gpu/gpu.zig");
+const queries = @import("query.zig");
+const mvt_dec = @import("source/mvt.zig");
+const mlt_dec = @import("source/mlt.zig");
 
 pub const Built = map.Built;
 pub const Assets = map.Assets;
@@ -1583,6 +1586,46 @@ pub const Map = struct {
     /// Whether a build is running right now. A host that would otherwise
     /// have to block on `waitForBuild` can use this to defer its work
     /// instead.
+    /// What the style draws at lon/lat and `zoom`, in drawing order. It
+    /// needs a style and bound sources, and no surface or camera. Every
+    /// slice in the result lives in `a` or borrows from the Map's style and
+    /// tiles, so use the result before the next call that changes them.
+    ///
+    /// For each source, the query reads the one tile under the point at
+    /// floor(zoom), clamped into the source's zoom band. A resident tile is
+    /// used as it is. Otherwise the tile is fetched and decoded on this
+    /// thread. A source that cannot answer at once gives no hits: for a
+    /// provided source, the fetch asks the host for the tile, and a query
+    /// after the host answers sees it. See query.zig for the hit rules.
+    pub fn query(self: *Map, a: Allocator, lon: f64, lat: f64, zoom: f64, opts: queries.Options) ![]queries.Hit {
+        const style = if (self.style) |*s| s else return error.NoStyle;
+        if (!std.math.isFinite(lon) or !std.math.isFinite(lat) or !std.math.isFinite(zoom)) return error.BadArgument;
+        if (!std.math.isFinite(opts.tolerance_px) or opts.tolerance_px < 0) return error.BadArgument;
+        const w = queries.worldPoint(lon, lat);
+        var tiles: std.ArrayList(queries.Tile) = .empty;
+        for (try queries.sourcesFor(a, style, opts)) |name| {
+            const b = for (self.bound.items) |b| {
+                if (std.mem.eql(u8, b.name, name)) break b;
+            } else continue;
+            const src = self.cache.sources.items[b.index];
+            if (src.kind != .vector) continue;
+            const z = queries.tileZoom(zoom, src.zoomOffset(), src.minzoom, src.maxzoom);
+            const id = coord.fromWorld(w, z);
+            const tile = self.cache.get(caches.Key.of(b.index, id)) orelse blk: {
+                const got = src.fetch(src.ptr, a, id);
+                if (got != .bytes) continue;
+                const t = try a.create(mvt_dec.Tile);
+                t.* = switch (src.encoding) {
+                    .mvt => mvt_dec.decode(a, got.bytes) catch continue,
+                    .mlt => mlt_dec.decode(a, got.bytes) catch continue,
+                };
+                break :blk t;
+            };
+            try tiles.append(a, .{ .id = id, .tile = tile, .source = b.name });
+        }
+        return queries.run(a, style, tiles.items, lon, lat, zoom, opts);
+    }
+
     pub fn buildInFlight(self: *const Map) bool {
         return self.building;
     }
@@ -1977,6 +2020,28 @@ fn settle(m: *Map) !void {
         @import("util/lock.zig").sleepMs(1);
     }
     return error.NeverSettled;
+}
+
+test "Map: a query reads the tile under the point with no surface" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+
+    var m = Map.init(a, .{ .cache = .{ .workers = 1 } });
+    defer m.deinit();
+    try testing.expectError(error.NoStyle, m.query(arena.allocator(), 0, 0, 14, .{}));
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(14));
+
+    // z16 overzooms the z14 source: one fetch, on this thread.
+    const hits = try m.query(arena.allocator(), -76.4767, 38.9763, 16.3, .{});
+    try testing.expectEqual(@as(usize, 1), hits.len);
+    try testing.expectEqualStrings("areas", hits[0].layer_id);
+    try testing.expectEqual(queries.Kind.polygon, hits[0].kind);
+    try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, hits[0].get("fill-color").?.color.rgba8());
+    try testing.expectEqual(@as(u32, 1), stub.asked.load(.monotonic));
+    try testing.expectError(error.BadArgument, m.query(arena.allocator(), std.math.nan(f64), 0, 14, .{}));
 }
 
 test "Map: tiles load, the scene builds once, and idle settles true" {

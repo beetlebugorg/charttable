@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const map_object = @import("map_object.zig");
+const query = @import("query.zig");
 const caches = @import("source/cache.zig");
 const pmtiles = @import("source/pmtiles.zig");
 const providers = @import("source/provider.zig");
@@ -169,6 +170,9 @@ const Handle = struct {
     /// Scratch for borrowed strings (diagnostics), valid until the next call
     /// of the same kind.
     scratch: std.ArrayListUnmanaged(u8) = .empty,
+    /// The last charttable_query result, NUL-terminated. Borrowed by the
+    /// host until the next query.
+    query_json: std.ArrayListUnmanaged(u8) = .empty,
 
     const Archive = struct {
         reader: pmtiles.Reader,
@@ -281,6 +285,7 @@ export fn charttable_close(h: ?*anyopaque) callconv(.c) void {
     }
     self.pending_images.deinit(self.gpa);
     self.scratch.deinit(self.gpa);
+    self.query_json.deinit(self.gpa);
     const gpa = self.gpa;
     self.mu.unlock();
     gpa.destroy(self);
@@ -1054,6 +1059,50 @@ export fn charttable_pending_tiles(h: ?*anyopaque) callconv(.c) u32 {
     return @intCast(self.m.pendingWanted());
 }
 
+/// What the style draws at lon/lat, as a JSON array of hits in drawing
+/// order (query.zig). Returns the hit count, or a negative error. The JSON is
+/// borrowed until the next call of this function.
+export fn charttable_query(
+    h: ?*anyopaque,
+    lon: f64,
+    lat: f64,
+    zoom: f64,
+    tolerance_px: f64,
+    layers: ?[*]const ?[*:0]const u8,
+    layer_count: usize,
+    out_json: ?*?[*:0]const u8,
+    out_len: ?*usize,
+) callconv(.c) c_int {
+    if (out_json) |p| p.* = null;
+    if (out_len) |p| p.* = 0;
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    const out = out_json orelse return ERR_ARG;
+    if (layer_count > 0 and layers == null) return ERR_ARG;
+
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ids: ?[]const []const u8 = null;
+    if (layers) |ls| {
+        const list = a.alloc([]const u8, layer_count) catch return ERR_MEMORY;
+        for (list, 0..) |*id, i| id.* = std.mem.span(ls[i] orelse return ERR_ARG);
+        ids = list;
+    }
+    const hits = self.m.query(a, lon, lat, zoom, .{ .tolerance_px = tolerance_px, .layers = ids }) catch |e| return switch (e) {
+        error.NoStyle => ERR_STYLE,
+        error.BadArgument => ERR_ARG,
+        else => ERR_MEMORY,
+    };
+    const json = query.toJson(a, hits) catch return ERR_MEMORY;
+    self.query_json.clearRetainingCapacity();
+    self.query_json.appendSlice(self.gpa, json) catch return ERR_MEMORY;
+    self.query_json.append(self.gpa, 0) catch return ERR_MEMORY;
+    out.* = @ptrCast(self.query_json.items.ptr);
+    if (out_len) |p| p.* = json.len;
+    return std.math.cast(c_int, hits.len) orelse std.math.maxInt(c_int);
+}
+
 /// Push atlas pixels to the surface when they have changed. Sprite growth
 /// bumps Sprite.generation (the host's re-upload signal), glyph ranges set a
 /// dirty flag, and a re-attached surface starts empty.
@@ -1165,6 +1214,30 @@ test "capi: the version comes from the build" {
     try testing.expectEqualStrings(built, std.mem.span(charttable_version()));
     // A tag drives this, so it has to parse as one.
     _ = try std.SemanticVersion.parse(built);
+}
+
+test "capi: a query returns borrowed JSON and its hit count" {
+    var json: ?[*:0]const u8 = null;
+    var len: usize = 99;
+    try testing.expectEqual(ERR_HANDLE, charttable_query(null, 0, 0, 14, 0, null, 0, &json, &len));
+    try testing.expectEqual(@as(?[*:0]const u8, null), json);
+    try testing.expectEqual(@as(usize, 0), len);
+
+    const h = charttable_open(null) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    try testing.expectEqual(ERR_STYLE, charttable_query(h, 0, 0, 14, 0, null, 0, &json, &len));
+    const style =
+        \\{"version": 8, "sources": {},
+        \\ "layers": [{"id": "bg", "type": "background", "paint": {"background-color": "#000000"}}]}
+    ;
+    try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+    try testing.expectEqual(ERR_ARG, charttable_query(h, 0, 0, 14, 0, null, 0, null, &len));
+    try testing.expectEqual(ERR_ARG, charttable_query(h, 0, 0, 14, 0, null, 2, &json, &len));
+    try testing.expectEqual(ERR_ARG, charttable_query(h, 0, 0, 14, -1, null, 0, &json, &len));
+    const ids = [_]?[*:0]const u8{"bg"};
+    try testing.expectEqual(@as(c_int, 0), charttable_query(h, 0, 0, 14, 4, &ids, 1, &json, &len));
+    try testing.expectEqualStrings("[]", std.mem.span(json.?));
+    try testing.expectEqual(@as(usize, 2), len);
 }
 
 test "capi: every entry point is null-safe" {
