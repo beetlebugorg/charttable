@@ -69,8 +69,8 @@ const min_em_px: f64 = 1;
 const max_em_px: f64 = 1024;
 
 /// f64 -> T with the range checked first. @intFromFloat is illegal behavior
-/// when the value does not fit — a panic under ReleaseSafe and undefined
-/// under ReleaseFast — so every conversion of a number that came off the
+/// when the value does not fit — a panic in the safe mode and undefined
+/// in the fast mode — so every conversion of a number that came off the
 /// wire goes through here. NaN and infinity fail both comparisons.
 fn toInt(comptime T: type, x: f64) ?T {
     const lo: f64 = @floatFromInt(std.math.minInt(T));

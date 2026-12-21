@@ -3385,7 +3385,7 @@ test "Map: a shallow source does not cap the build zoom" {
     try testing.expectEqual(@as(f64, 13), m.buildZoom());
 
     // And each source is still asked at a level it actually has.
-    var levels = [_]bool{false} ** 25;
+    var levels: [25]bool = @splat(false);
     for (m.resident.items) |k| levels[@as(caches.Key, @bitCast(k)).tileId().z] = true;
     try testing.expect(levels[13]); // the deep source, at the build zoom
     try testing.expect(levels[8]); // the overlay, overzoomed from its own max

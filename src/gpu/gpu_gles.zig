@@ -269,13 +269,13 @@ const Fns = struct {
 /// fails init with its name in the log, not with a crash at the first draw.
 fn loadFns(loader: anytype) error{MissingEntryPoint}!Fns {
     var f: Fns = undefined;
-    inline for (@typeInfo(Fns).@"struct".fields) |fld| {
-        const name: [*:0]const u8 = "gl" ++ fld.name;
+    inline for (@typeInfo(Fns).@"struct".field_names) |fname| {
+        const name: [*:0]const u8 = "gl" ++ fname;
         const p = loader.proc(name) orelse {
             std.debug.print("gles: no entry point {s}\n", .{name});
             return error.MissingEntryPoint;
         };
-        @field(f, fld.name) = @ptrCast(@alignCast(p));
+        @field(f, fname) = @ptrCast(@alignCast(p));
     }
     return f;
 }
@@ -1459,7 +1459,7 @@ test "gles: pattern and sprite draws sample their textures" {
     var g = Gpu.init(.{ .width = 8, .height = 8 }) catch return error.SkipZigTest;
     defer g.deinit();
     const a = std.testing.allocator;
-    const red = [_]u8{ 255, 0, 0, 255 } ** 4;
+    const red: [4 * 4]u8 = @bitCast(@as([4][4]u8, @splat(.{ 255, 0, 0, 255 })));
     try g.uploadSpriteAtlas(&red, 2, 2);
 
     // A pattern fill over the whole view, from a 2x2 yellow cell.
@@ -1468,14 +1468,14 @@ test "gles: pattern and sprite draws sample their textures" {
         std.mem.zeroInit(scene.Vertex, .{ .x = 3, .y = -1, .zmax = 0xFFFF, .depth = 0.5 }),
         std.mem.zeroInit(scene.Vertex, .{ .x = -1, .y = 3, .zmax = 0xFFFF, .depth = 0.5 }),
     };
-    const yellow = [_]u8{ 255, 255, 0, 255 } ** 4;
+    const yellow: [4 * 4]u8 = @bitCast(@as([4][4]u8, @splat(.{ 255, 255, 0, 255 })));
     const cells = [_]scene.PatternCell{.{ .w = 2, .h = 2, .rgba = &yellow }};
     // A sprite quad over the left half, drawn after the fill.
     const corners = [_][4]f32{ .{ -1, -1, 0, 1 }, .{ 0, -1, 1, 1 }, .{ 0, 1, 1, 0 }, .{ -1, -1, 0, 1 }, .{ 0, 1, 1, 0 }, .{ -1, 1, 0, 0 } };
     var quads: [6]scene.Quad = undefined;
     for (&quads, corners) |*q, c| q.* = std.mem.zeroInit(scene.Quad, .{ .x = c[0], .y = c[1], .u = c[2], .v = c[3], .zmax = 0xFFFF, .depth = 0.25 });
     const white = scene.PaintVertex{ .color = .{ 255, 255, 255, 255 } };
-    const qpaint = [_]scene.PaintVertex{white} ** 6;
+    const qpaint: [6]scene.PaintVertex = @splat(white);
     const ranges = [_]scene.Range{
         std.mem.zeroInit(scene.Range, .{ .first = 0, .count = 3, .kind = .pattern, .pattern = 0 }),
         std.mem.zeroInit(scene.Range, .{ .first = 0, .count = 6, .kind = .symbol, .prim = .quads, .atlas = .sprite }),

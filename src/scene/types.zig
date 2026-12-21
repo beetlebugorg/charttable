@@ -168,7 +168,7 @@ pub const Atlas = enum(u8) {
 
 pub const AtlasBit = struct {
     pub fn bit(a: Atlas) u8 {
-        return @as(u8, 1) << @as(u3, @intCast(@intFromEnum(a)));
+        return @as(u8, 1) << @as(u3, @intCast(@backingInt(a)));
     }
 };
 

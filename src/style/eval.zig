@@ -1089,7 +1089,7 @@ const SortKey = struct {
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(base, &buf) catch return error.Eval;
         try k.primary.appendSlice(a, buf[0..n]);
-        try k.secondary.append(a, @intFromEnum(diac));
+        try k.secondary.append(a, @backingInt(diac));
         try k.tertiary.append(a, @intFromBool(upper));
     }
 

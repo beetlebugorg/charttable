@@ -2328,7 +2328,7 @@ test "real chart: Annapolis first light" {
     // sprite's generation must have moved so the host knows to re-upload.
     if (sprite_store) |*sp| {
         const gen0 = sp.generation;
-        const marker = [_]u8{ 255, 0, 255, 255 } ** (16 * 16);
+        const marker: [16 * 16 * 4]u8 = @bitCast(@as([16 * 16][4]u8, @splat(.{ 255, 0, 255, 255 })));
         var added: usize = 0;
         for (built.missing_images) |name| {
             sp.addImage(name, &marker, 16, 16, 1.0) catch continue;
@@ -2716,7 +2716,7 @@ test "concatScenes: per-tile geometry plus a global symbol pass equals one build
 fn drawSequence(a: std.mem.Allocator, b: Built) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (b.ranges) |r| {
-        try out.appendSlice(a, &.{ @intFromEnum(r.kind), @intFromEnum(r.prim), @intFromEnum(r.atlas), r.flags });
+        try out.appendSlice(a, &.{ @backingInt(r.kind), @backingInt(r.prim), @backingInt(r.atlas), r.flags });
         try out.appendSlice(a, std.mem.asBytes(&r.paint_key));
         try out.appendSlice(a, std.mem.asBytes(&r.count));
         switch (r.prim) {
@@ -3103,7 +3103,7 @@ test "sprite: a pixelRatio outside the band is refused before anything divides b
 
     // patternCell divides the cell size by pixelRatio. At 1e-30 the quotient
     // is about 1e34, which does not fit the u32 the @intFromFloat lands in:
-    // a panic under ReleaseSafe, undefined under ReleaseFast. The ratio is
+    // a panic in the safe mode, undefined in the fast mode. The ratio is
     // refused at the sprite boundary now, on both the JSON path and the
     // charttable_add_image path.
     var sprite = try sprites.Sprite.initEmpty(std.testing.allocator, 64);

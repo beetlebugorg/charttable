@@ -129,7 +129,7 @@ pub const Camera = struct {
         // per-vertex wrap splits any primitive lying across the seam.
         const dx = wrapDx(origin.x, self.center.x); // added before rotate/scale
         const dy = origin.y - self.center.y;
-        var m = [_]f32{0} ** 16;
+        var m: [16]f32 = @splat(0);
         m[0] = @floatCast(a * c);
         m[1] = @floatCast(-b * sn);
         m[4] = @floatCast(-a * sn);
