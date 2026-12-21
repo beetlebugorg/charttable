@@ -142,6 +142,53 @@ pub const Sprite = struct {
         return self;
     }
 
+    /// Add one more sheet of the style's sprite array: its images go into
+    /// the atlas as "ID:NAME", the names that the style uses for them. The
+    /// default sheet is the one `load` reads, with bare names. Adding a
+    /// sheet again replaces its images.
+    pub fn addSheet(self: *Sprite, id: []const u8, index_json: []const u8, sheet_png: []const u8) Error!void {
+        if (id.len == 0 or std.mem.eql(u8, id, "default")) return error.Malformed;
+        var tmp = std.heap.ArenaAllocator.init(self.alloc);
+        defer tmp.deinit();
+        const ta = tmp.allocator();
+        const img = try png.read(ta, sheet_png);
+        if (!jsondepth.ok(index_json)) return error.Malformed;
+        const doc = std.json.parseFromSliceLeaky(std.json.Value, ta, index_json, .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Malformed,
+        };
+        if (doc != .object) return error.Malformed;
+        // Check the whole index first: a bad sheet adds nothing.
+        var it = doc.object.iterator();
+        while (it.next()) |e| {
+            if (e.value_ptr.* != .object) return error.Malformed;
+            const o = e.value_ptr.object;
+            const x = uintField(o, "x") orelse return error.Malformed;
+            const y = uintField(o, "y") orelse return error.Malformed;
+            const w = uintField(o, "width") orelse return error.Malformed;
+            const h = uintField(o, "height") orelse return error.Malformed;
+            _ = ratioField(o) orelse return error.Malformed;
+            if (x > img.w or w > img.w - x or y > img.h or h > img.h - y)
+                return error.Malformed;
+        }
+        it = doc.object.iterator();
+        while (it.next()) |e| {
+            const o = e.value_ptr.object;
+            const x = uintField(o, "x").?;
+            const y = uintField(o, "y").?;
+            const w = uintField(o, "width").?;
+            const h = uintField(o, "height").?;
+            if (w == 0 or h == 0) continue;
+            const px = try ta.alloc(u8, @as(usize, w) * h * 4);
+            for (0..h) |row| {
+                const src = ((y + row) * @as(usize, img.w) + x) * 4;
+                @memcpy(px[row * w * 4 ..][0 .. w * 4], img.rgba[src..][0 .. w * 4]);
+            }
+            const name = try std.fmt.allocPrint(ta, "{s}:{s}", .{ id, e.key_ptr.* });
+            try self.addImage(name, px, w, h, ratioField(o).?);
+        }
+    }
+
     /// An empty sprite (style without a `sprite` root property) that still
     /// accepts runtime images — charttable_add_image must work either way.
     pub fn initEmpty(alloc: Allocator, width: u32) Error!Sprite {
@@ -374,6 +421,31 @@ test "load: index + sheet, UV math, pixelRatio" {
     try testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, s.rgba[off .. off + 4]);
 
     try testing.expect(s.lookup("absent") == null);
+}
+
+test "addSheet: a second sheet answers ID:NAME, and a bare name stays on the default sheet" {
+    const a = testing.allocator;
+    const sheet = try testSheet(a);
+    defer a.free(sheet);
+    var s = try Sprite.load(a, test_index, sheet);
+    defer s.deinit();
+    // The second sheet has a "dot" too: the two do not collide.
+    try s.addSheet("pat", test_index, sheet);
+    try testing.expectEqual(@as(usize, 4), s.count());
+    const bare = s.cell("dot").?;
+    const pat = s.cell("pat:dot").?;
+    try testing.expect(bare.y != pat.y or bare.x != pat.x);
+    try testing.expectEqual(@as(u32, 4), pat.w);
+    try testing.expectEqual(@as(f32, 2), s.cell("pat:sq").?.pixel_ratio);
+    // The pixels came along: the first texel of pat:sq is blue, as on the sheet.
+    const sq = s.cell("pat:sq").?;
+    const off = (@as(usize, sq.y) * s.width + sq.x) * 4;
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, s.rgba[off .. off + 4]);
+    try testing.expect(s.lookup("other:dot") == null);
+    // The default id and a bad index add nothing.
+    try testing.expectError(error.Malformed, s.addSheet("default", test_index, sheet));
+    try testing.expectError(error.Malformed, s.addSheet("bad", "{\"x\": 1}", sheet));
+    try testing.expectEqual(@as(usize, 4), s.count());
 }
 
 test "load rejects malformed indexes" {

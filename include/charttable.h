@@ -237,6 +237,14 @@ void charttable_resource_respond(charttable *, uint64_t req_id,
 int charttable_set_sprite(charttable *, const char *index_json,
                           size_t json_len, const uint8_t *png, size_t png_len);
 
+/* One more sheet of the style's sprite array ("sprite": [{"id", "url"}]),
+ * besides the default sheet. The style names its images "ID:NAME"; a bare
+ * name is an image of the default sheet. Load the default sheet first:
+ * charttable_set_sprite replaces the whole atlas. */
+int charttable_add_sprite_sheet(charttable *, const char *id,
+                                const char *index_json, size_t json_len,
+                                const uint8_t *png, size_t png_len);
+
 /* A host-baked SDF glyph sheet: an RGBA atlas plus an index naming each
  * glyph's UVs and its metrics in EM units:
  *

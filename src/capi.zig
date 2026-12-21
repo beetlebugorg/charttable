@@ -805,6 +805,32 @@ export fn charttable_remove_image(h: ?*anyopaque, name: [*:0]const u8) callconv(
     if (self.sprite) |*s| s.removeImage(std.mem.span(name));
 }
 
+/// Add one sheet of the style's sprite array (`"sprite": [{"id", "url"}]`)
+/// besides the default sheet: the style names its images "ID:NAME". Load the
+/// default sheet first: charttable_set_sprite replaces the whole atlas.
+export fn charttable_add_sprite_sheet(
+    h: ?*anyopaque,
+    id: [*:0]const u8,
+    index_json: [*]const u8,
+    json_len: usize,
+    png_bytes: [*]const u8,
+    png_len: usize,
+) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    // A build in flight is reading these atlases.
+    self.m.waitForBuild();
+    if (self.sprite == null) {
+        self.sprite = sprites.Sprite.initEmpty(self.gpa, 512) catch return ERR_MEMORY;
+    }
+    self.sprite.?.addSheet(std.mem.span(id), index_json[0..json_len], png_bytes[0..png_len]) catch |e| return switch (e) {
+        error.OutOfMemory => ERR_MEMORY,
+        else => ERR_ARG,
+    };
+    self.m.setAssets(.{ .sprite = &self.sprite.?, .glyph_atlas = if (self.glyph_atlas) |*a| a else null });
+    return OK;
+}
+
 /// Load the style's sprite sheet (MapLibre sprite JSON + PNG). Replaces any
 /// sheet already loaded; runtime images added before this are lost with it.
 export fn charttable_set_sprite(

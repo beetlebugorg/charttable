@@ -137,12 +137,23 @@ pub const Layer = struct {
     }
 };
 
+/// One sheet of the spec `sprite` property (root page, sprite).
+pub const SpriteSheet = struct {
+    id: []const u8,
+    url: []const u8,
+};
+
 pub const Style = struct {
     /// Owns every slice, node, and map below.
     arena: std.heap.ArenaAllocator,
     name: ?[]const u8 = null,
-    /// Sprite base URL (string form; the array form is tier 2).
+    /// The base URL of the default sprite sheet: the string form, or the
+    /// sheet with the id "default" of the array form.
     sprite: ?[]const u8 = null,
+    /// Every sprite sheet, in style order. The string form is one sheet with
+    /// the id "default". An image of a sheet with another id is named
+    /// "ID:NAME"; a bare name is an image of the default sheet.
+    sprites: []const SpriteSheet = &.{},
     /// Glyph URL template with {fontstack} and {range} tokens.
     glyphs: ?[]const u8 = null,
     /// Root `metadata`, kept as raw JSON (opaque passthrough).
@@ -581,9 +592,31 @@ pub fn parse(gpa: std.mem.Allocator, json_text: []const u8) Error!Style {
     var p = P{ .a = a };
 
     var sprite: ?[]const u8 = null;
+    var sheets: std.ArrayList(SpriteSheet) = .empty;
     if (root.get("sprite")) |sv| switch (sv) {
-        .string => |s| sprite = s,
-        else => try p.diag("", "sprite", "sprite must be a string at tier 1 (the array form is tier 2) — ignored", .{}),
+        .string => |s| {
+            sprite = s;
+            try sheets.append(a, .{ .id = "default", .url = s });
+        },
+        // The array form: [{"id": ID, "url": URL}, ...]. The ids are unique.
+        .array => |arr| for (arr.items, 0..) |item, i| {
+            const id = if (item == .object) item.object.get("id") else null;
+            const url = if (item == .object) item.object.get("url") else null;
+            if (id == null or id.? != .string or url == null or url.? != .string) {
+                try p.diag("", "sprite", "sprite[{d}] needs a string id and url — ignored", .{i});
+                continue;
+            }
+            const dup = for (sheets.items) |sh| {
+                if (std.mem.eql(u8, sh.id, id.?.string)) break true;
+            } else false;
+            if (dup) {
+                try p.diag("", "sprite", "sprite[{d}]: the id \"{s}\" is not unique — ignored", .{ i, id.?.string });
+                continue;
+            }
+            try sheets.append(a, .{ .id = id.?.string, .url = url.?.string });
+            if (std.mem.eql(u8, id.?.string, "default")) sprite = url.?.string;
+        },
+        else => try p.diag("", "sprite", "sprite must be a URL string or an array of {{id, url}} — ignored", .{}),
     };
     var glyphs: ?[]const u8 = null;
     if (root.get("glyphs")) |gv| switch (gv) {
@@ -625,6 +658,7 @@ pub fn parse(gpa: std.mem.Allocator, json_text: []const u8) Error!Style {
         .arena = arena,
         .name = strField(root, "name"),
         .sprite = sprite,
+        .sprites = sheets.items,
         .glyphs = glyphs,
         .metadata = root.get("metadata"),
         .sources = sources,
@@ -651,6 +685,39 @@ test "minimal valid style parses clean" {
     try expectEqual(@as(usize, 0), st.sources.count());
     try expectEqual(@as(usize, 0), st.diagnostics.len);
     try expect(st.sprite == null and st.glyphs == null and st.metadata == null);
+}
+
+test "sprite: the string form is the default sheet" {
+    var st = try parse(t.allocator,
+        \\{"version":8,"sprite":"https://x/sprite","sources":{},"layers":[]}
+    );
+    defer st.deinit();
+    try expectEqualStrings("https://x/sprite", st.sprite.?);
+    try expectEqual(@as(usize, 1), st.sprites.len);
+    try expectEqualStrings("default", st.sprites[0].id);
+}
+
+test "sprite: the array form keeps each sheet, and default is the bare sheet" {
+    var st = try parse(t.allocator,
+        \\{"version":8,"sprite":[{"id":"pat","url":"https://x/pat"},{"id":"default","url":"https://x/sprite"},
+        \\ {"id":"pat","url":"https://x/again"},{"url":"https://x/noid"}],"sources":{},"layers":[]}
+    );
+    defer st.deinit();
+    try expectEqual(@as(usize, 2), st.sprites.len);
+    try expectEqualStrings("pat", st.sprites[0].id);
+    try expectEqualStrings("https://x/pat", st.sprites[0].url);
+    try expectEqualStrings("https://x/sprite", st.sprite.?);
+    // The duplicate id and the sheet without an id are diagnosed.
+    try expectEqual(@as(usize, 2), st.diagnostics.len);
+}
+
+test "sprite: an array without a default sheet has no bare sheet" {
+    var st = try parse(t.allocator,
+        \\{"version":8,"sprite":[{"id":"pat","url":"https://x/pat"}],"sources":{},"layers":[]}
+    );
+    defer st.deinit();
+    try expect(st.sprite == null);
+    try expectEqual(@as(usize, 1), st.sprites.len);
 }
 
 test "wrong/missing version and malformed JSON are hard errors" {
