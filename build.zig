@@ -324,7 +324,24 @@ pub fn build(b: *std.Build) void {
         "charttable.h",
     );
     const lib_step = b.step("lib", "Build the static library + C header");
-    lib_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+    if (target.result.os.tag == .macos) {
+        // Apple's ld64 skips each member of an archive whose 64-bit mach-o is
+        // not 8-byte aligned, and Zig's archiver does not align them. Repack
+        // the archive: scripts/macho-align.sh partial-links the members into
+        // one object and wraps it with Apple's libtool.
+        const repack = b.addSystemCommand(&.{"bash"});
+        repack.addFileArg(b.path("scripts/macho-align.sh"));
+        repack.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+        repack.setEnvironmentVariable("ARCH", switch (target.result.cpu.arch) {
+            .x86_64 => "x86_64",
+            else => "arm64",
+        });
+        repack.addFileArg(lib.getEmittedBin());
+        const aligned = repack.addOutputFileArg("libcharttable.a");
+        lib_step.dependOn(&b.addInstallLibFile(aligned, "libcharttable.a").step);
+    } else {
+        lib_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
+    }
     lib_step.dependOn(&header.step);
     b.getInstallStep().dependOn(lib_step);
 
