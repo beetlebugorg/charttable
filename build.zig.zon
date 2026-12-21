@@ -4,7 +4,7 @@
     // from the tag (-Dversion), so there is nothing here to keep in step. A
     // build from a source checkout reports this instead, which is what it is.
     .version = "0.0.0-dev",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .fingerprint = 0xf9efa2121e26fedc,
     // The image codecs, for a target that cannot take them from the platform
     // (build/codecs.zig — Windows today). Lazy, so a build that links Homebrew's

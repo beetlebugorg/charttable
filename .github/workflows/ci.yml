@@ -8,7 +8,7 @@ on:
     branches: [main]
   pull_request:
 
-# charttable builds with Zig 0.16 into libcharttable.a, libcharttable.so and the
+# charttable builds with Zig 0.17 into libcharttable.a, libcharttable.so and the
 # C header. Every consumer takes one of those three, so CI builds all of them.
 #
 # Four jobs, because no single runner compiles the whole library:
@@ -36,12 +36,12 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Format check
         run: zig fmt --check src/ build/ build.zig
 
-      # Debug keeps the tests' safety checks. The cross matrix covers ReleaseFast.
+      # Debug keeps the tests' safety checks. The cross matrix covers the fast mode.
       # The GPU tests open a device and skip themselves when the runner has none,
       # so the suite passes headless.
       - name: Build and test
@@ -66,7 +66,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Build and test
         run: zig build install test -Dgpu=gles
@@ -87,13 +87,13 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       # Compiles gpu_metal.zig and metal_shim.m, which no other runner reaches.
       # Build only: the Metal tests need a real device, and this runner is not
       # promised one.
       - name: Build the libraries
-        run: zig build lib shared -Doptimize=ReleaseFast
+        run: zig build lib shared -Doptimize=fast
 
       # The same build the release runs. -Dtarget makes it a CROSS build to zig
       # even on a mac, which takes a different path through the SDK than the
@@ -101,8 +101,8 @@ jobs:
       # gets found.
       - name: Build the way a release does
         run: |
-          zig build lib shared -Doptimize=ReleaseFast -Dcodec-source \
-            -Dtarget=aarch64-macos --sysroot "$(xcrun --show-sdk-path)"
+          zig build lib shared -Doptimize=fast -Dcodec-source \
+            -Dtarget=aarch64-macos -Dsysroot="$(xcrun --show-sdk-path)"
 
       - name: Build the chart demo
         run: zig build example
@@ -124,7 +124,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       # -Dcodec-source, as the release builds use: the system headers of this
       # runner describe this runner, so a cross build compiles its own libwebp
@@ -132,5 +132,5 @@ jobs:
       # real link and fails where the archive still builds.
       - name: Cross-compile ${{ matrix.target }}
         run: |
-          zig build lib shared -Doptimize=ReleaseFast -Dcodec-source \
+          zig build lib shared -Doptimize=fast -Dcodec-source \
             -Dtarget=${{ matrix.target }}

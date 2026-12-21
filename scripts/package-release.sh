@@ -2,8 +2,8 @@
 # Stage the built trees into the release archive for one target, and — when a
 # Debian architecture is given — the matching .deb. Run it after both builds:
 #
-#   zig build lib    -p out/static -Dtarget=<target> -Doptimize=ReleaseFast -Dcodec-source
-#   zig build shared -p out/shared -Dtarget=<target> -Doptimize=ReleaseFast -Dcodec-source
+#   zig build lib    -p out/static -Dtarget=<target> -Doptimize=fast -Dcodec-source
+#   zig build shared -p out/shared -Dtarget=<target> -Doptimize=fast -Dcodec-source
 #
 # Everything lands in dist/. Invoked per target by .github/workflows/release.yml.
 #

@@ -47,7 +47,7 @@ for every API decision: would it make sense rendering OpenStreetMap tiles?
 
 ```
 charttable/
-  build.zig, build.zig.zon        Zig 0.16.0
+  build.zig, build.zig.zon        Zig 0.17.1
   include/charttable.h            the C ABI (see sketch below)
   shaders/                        chart/pattern/sprite/sdf per backend,
                                   ported from tile57 + lookout src/shaders
