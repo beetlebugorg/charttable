@@ -83,7 +83,7 @@ A layer or property charttable does not support yet is skipped, and the reason g
 
 ## Build
 
-Zig 0.16.0.
+Zig 0.17.1.
 
 ```
 zig build test      # run the suite
