@@ -1550,6 +1550,27 @@ const TwoSourceProbe = struct {
     }
 };
 
+test "capi: a snapshot before any tile loads is the NODTA color" {
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"chart": {"type": "vector", "tiles": ["local/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "bg", "type": "background",
+        \\   "paint": {"background-color": "#c9edff"}}]}
+    ;
+    const h = charttable_open(&.{}) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    if (charttable_attach_surface(h, 0, null, 64, 64) != OK) return error.SkipZigTest;
+    try testing.expectEqual(OK, charttable_resize(h, 64, 64));
+    try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+    var v = View{ .lon = 0, .lat = 0, .zoom = 2 };
+    charttable_set_view(h, &v);
+    var px: [64 * 64 * 4]u8 = undefined;
+    try testing.expectEqual(OK, charttable_snapshot_rgba(h, &px, px.len));
+    // The same pixel on Metal, Vulkan and GLES: #93aebb.
+    try testing.expectEqualSlices(u8, &.{ 0x93, 0xae, 0xbb, 0xff }, px[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0x93, 0xae, 0xbb, 0xff }, px[px.len - 4 ..]);
+}
+
 test "capi: two provided sources do not answer each other's requests" {
     const style =
         \\{"version": 8,
