@@ -422,7 +422,7 @@ test "addImage packs below the sheet, grows, and keeps everything valid" {
     const gen0 = s.generation;
 
     // A 3x2 solid green runtime image (the missing-image answer shape).
-    const green = [_]u8{ 0, 255, 0, 255 } ** 6;
+    const green: [6 * 4]u8 = @bitCast(@as([6][4]u8, @splat(.{ 0, 255, 0, 255 })));
     try s.addImage("run:1", &green, 3, 2, 2.0);
     try testing.expect(s.generation != gen0);
     try testing.expect(s.height > 4); // grew below the 4-row sheet
@@ -480,7 +480,7 @@ test "initEmpty supports add_image without a style sprite" {
     var s = try Sprite.initEmpty(a, 64);
     defer s.deinit();
     try testing.expectEqual(@as(usize, 0), s.count());
-    const px = [_]u8{ 1, 2, 3, 4 } ** 4;
+    const px: [4 * 4]u8 = @bitCast(@as([4][4]u8, @splat(.{ 1, 2, 3, 4 })));
     try s.addImage("only", &px, 2, 2, 1.0);
     const icon = s.lookup("only").?;
     try testing.expectEqual(@as(u32, 2), icon.w);

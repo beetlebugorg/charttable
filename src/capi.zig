@@ -214,8 +214,8 @@ const State = struct {
 /// this change is for correctness of packaging, not speed.
 fn generalAllocator() std.mem.Allocator {
     return switch (@import("builtin").mode) {
-        .Debug, .ReleaseSafe => State.gpa_impl.allocator(),
-        .ReleaseFast, .ReleaseSmall => std.heap.smp_allocator,
+        .debug, .safe => State.gpa_impl.allocator(),
+        .fast, .small => std.heap.smp_allocator,
     };
 }
 
@@ -448,7 +448,7 @@ export fn charttable_add_source_pmtiles(
         return OK;
     }
     const lb = self.gpa.create(Handle.Library) catch return ERR_MEMORY;
-    lb.name = self.gpa.dupeZ(u8, want) catch {
+    lb.name = self.gpa.dupeSentinel(u8, want, 0) catch {
         self.gpa.destroy(lb);
         return ERR_MEMORY;
     };
@@ -576,7 +576,7 @@ export fn charttable_add_source_provided_opts(
     const o: ProvidedOpts = if (opts) |p| p.* else .{};
     const pr = self.gpa.create(Handle.Provided) catch return ERR_MEMORY;
     errdefer self.gpa.destroy(pr);
-    pr.name = self.gpa.dupeZ(u8, std.mem.span(name)) catch return ERR_MEMORY;
+    pr.name = self.gpa.dupeSentinel(u8, std.mem.span(name), 0) catch return ERR_MEMORY;
     pr.provider = providers.Provider.init(self.gpa);
     // Request ids must be unique across ALL provided sources: one callback
     // and one respond() serve every source, so two providers numbering from
@@ -744,7 +744,7 @@ export fn charttable_add_image(
     if (w == 0 or h_px == 0) return ERR_ARG;
     // w and h_px are u32 straight from the caller, and `w * h_px * 4` is a
     // usize multiply: 2^31 x 2^31 overflows 64 bits, which panics under
-    // ReleaseSafe and silently wraps under ReleaseFast into a SHORT slice of
+    // the safe mode and silently wraps in the fast mode into a SHORT slice of
     // a buffer the host said was huge. Reject the dimensions instead. The
     // cap matches sprites.max_height and png.max_dim, so the C entry point
     // is no stricter than the decoders behind it.
@@ -1091,7 +1091,7 @@ fn collectMissing(self: *Handle) void {
             self.gpa.free(owned);
             continue;
         };
-        const z = self.gpa.dupeZ(u8, name) catch continue;
+        const z = self.gpa.dupeSentinel(u8, name, 0) catch continue;
         self.pending_missing.append(self.gpa, z) catch self.gpa.free(z);
     }
     if (self.pending_missing.items.len == 0) return;
@@ -1147,7 +1147,7 @@ test "capi: a handle opens, takes a style, moves the camera, and closes" {
     try testing.expectEqual(@as(u32, 0), charttable_pending_tiles(h));
 
     // Runtime images work without a style sprite.
-    const px = [_]u8{ 255, 0, 255, 255 } ** 4;
+    const px: [4 * 4]u8 = @bitCast(@as([4][4]u8, @splat(.{ 255, 0, 255, 255 })));
     try testing.expectEqual(OK, charttable_add_image(h, "marker", &px, 2, 2, 1.0));
     charttable_remove_image(h, "marker");
 
@@ -1287,7 +1287,7 @@ test "capi: a loaded sprite and glyph atlas actually reach the surface" {
         _ = charttable_add_glyphs(h, pbf.ptr, pbf.len);
     }
     try testing.expectEqual(OK, charttable_set_style_json(h, style_json.ptr, style_json.len));
-    const path = try a.dupeZ(u8, std.mem.span(chart_env));
+    const path = try a.dupeSentinel(u8, std.mem.span(chart_env), 0);
     try testing.expectEqual(OK, charttable_add_source_pmtiles(h, "chart", path.ptr));
     try testing.expectEqual(OK, charttable_attach_surface(h, 0, null, 512, 512));
     try testing.expectEqual(OK, charttable_resize(h, 512, 512));
@@ -1336,13 +1336,13 @@ test "capi: an OpenGL ES host context draws through charttable_render_gles" {
     if (comptime !@import("ct_build").gpu_gles) {
         // Every other backend refuses the kind and the call.
         var dummy: u8 = 0;
-        try testing.expectEqual(ERR_UNSUPPORTED, charttable_attach_surface(h, @intFromEnum(NativeKind.gles_context), &dummy, 64, 32));
+        try testing.expectEqual(ERR_UNSUPPORTED, charttable_attach_surface(h, @backingInt(NativeKind.gles_context), &dummy, 64, 32));
         try testing.expectEqual(ERR_SURFACE, charttable_render_gles(h, &target));
     } else {
         const host = gpu.gles.TestHost.open(64, 32) catch return error.SkipZigTest;
         defer host.close();
         var ctx = gpu.gles.GlesContext{ .get_proc_address = gpu.gles.TestHost.getProc, .user = host };
-        try testing.expectEqual(OK, charttable_attach_surface(h, @intFromEnum(NativeKind.gles_context), &ctx, 64, 32));
+        try testing.expectEqual(OK, charttable_attach_surface(h, @backingInt(NativeKind.gles_context), &ctx, 64, 32));
         defer charttable_detach_surface(h);
         try testing.expectEqual(OK, charttable_resize(h, 64, 32));
         try testing.expectEqual(ERR_ARG, charttable_render_gles(h, null));
@@ -1407,7 +1407,7 @@ test "capi: an archive binds by name and the map loads through it" {
     defer charttable_close(h);
     try testing.expectEqual(OK, charttable_set_style_json(h, style_json.ptr, style_json.len));
 
-    const path = try a.dupeZ(u8, std.mem.span(chart_env));
+    const path = try a.dupeSentinel(u8, std.mem.span(chart_env), 0);
     try testing.expectEqual(OK, charttable_add_source_pmtiles(h, "chart", path.ptr));
     try testing.expectEqual(ERR_SOURCE, charttable_add_source_pmtiles(h, "chart", "/nope/missing.pmtiles"));
 
@@ -1652,8 +1652,8 @@ test "capi: the ninth source is refused, not aliased onto the first" {
     try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
 
     // The tile cache key spends three bits naming a source, so eight fit.
-    // The ninth used to trip a std.debug.assert -- a panic under ReleaseSafe,
-    // and under ReleaseFast no check at all: the index truncated and source 8
+    // The ninth used to trip a std.debug.assert -- a panic in the safe mode,
+    // and in the fast mode no check at all: the index truncated and source 8
     // shared every cache key with source 0.
     var name: [8:0]u8 = @splat(0);
     for (0..caches.max_sources) |i| {

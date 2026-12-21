@@ -530,7 +530,7 @@ pub const Cache = struct {
     pub fn addSource(self: *Cache, src: Source) error{ OutOfMemory, TooManySources }!usize {
         const i = self.sources.items.len;
         // Key.source is 3 bits, so index 8 does not fit. This used to be a
-        // std.debug.assert, which is compiled out of ReleaseFast: the append
+        // std.debug.assert, which is compiled out of the fast mode: the append
         // then succeeded, Key.of truncated the index, and source 8 shared a
         // cache key with source 0 -- one source's tiles served as another's.
         // Refuse the bind instead, in every optimization mode.

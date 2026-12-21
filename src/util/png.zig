@@ -386,7 +386,7 @@ fn makePng(a: std.mem.Allocator, color_type: u8, channels: u32, w: u32, h: u32, 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     try out.appendSlice(a, &sig);
-    var ihdr: [13]u8 = .{0} ** 13;
+    var ihdr: [13]u8 = @splat(0);
     std.mem.writeInt(u32, ihdr[0..4], w, .big);
     std.mem.writeInt(u32, ihdr[4..8], h, .big);
     ihdr[8] = 8;
@@ -475,7 +475,7 @@ test "a really-compressed stream decodes (std flate round trip)" {
 
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, &sig);
-    var ihdr: [13]u8 = .{0} ** 13;
+    var ihdr: [13]u8 = @splat(0);
     std.mem.writeInt(u32, ihdr[0..4], w, .big);
     std.mem.writeInt(u32, ihdr[4..8], h, .big);
     ihdr[8] = 8;
@@ -591,7 +591,7 @@ fn makePalettePng(a: std.mem.Allocator, w: u32, h: u32, depth: u8, idx: []const 
 
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, &sig);
-    var ihdr: [13]u8 = .{0} ** 13;
+    var ihdr: [13]u8 = @splat(0);
     std.mem.writeInt(u32, ihdr[0..4], w, .big);
     std.mem.writeInt(u32, ihdr[4..8], h, .big);
     ihdr[8] = depth;
