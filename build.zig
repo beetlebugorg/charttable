@@ -407,7 +407,11 @@ pub fn build(b: *std.Build) void {
     // it names the loader here. An android cross-build is the exception: it has
     // no -lvulkan to find, and its tests never run. The D3D12 backend links
     // nothing.
-    if (use_vk and !android) test_mod.linkSystemLibrary("vulkan", .{});
+    //
+    // The loader of Windows is vulkan-1.dll, with the import library
+    // vulkan-1.lib of the Vulkan SDK.
+    if (use_vk and !android)
+        test_mod.linkSystemLibrary(if (target.result.os.tag == .windows) "vulkan-1" else "vulkan", .{});
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }
