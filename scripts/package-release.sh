@@ -7,10 +7,8 @@
 #
 # Everything lands in dist/. Invoked per target by .github/workflows/release.yml.
 #
-# Two prefixes, not one: on Windows the static archive and the DLL's import
-# library are both named charttable.lib, so a single prefix loses the first to
-# the second. The archive keeps that name here and the import library becomes
-# charttable.dll.lib.
+# On Windows the static library is charttable.lib, and the import library of
+# the DLL is charttable.dll.lib.
 #
 # Usage: package-release.sh <version> <target> [deb-arch]
 set -euo pipefail
@@ -32,7 +30,7 @@ case "$target" in
   *windows*)
     mkdir -p "$stage/bin"
     cp "$root/out/shared/bin/charttable.dll" "$stage/bin/"
-    cp "$root/out/shared/lib/charttable.lib" "$stage/lib/charttable.dll.lib"
+    cp "$root/out/shared/lib/charttable.dll.lib" "$stage/lib/"
     ;;
   *macos*)
     # -a keeps the soname symlinks (libcharttable.dylib -> libcharttable.0.dylib

@@ -27,7 +27,7 @@ Every tag also publishes an archive per target on [Releases](https://github.com/
 | --- | --- | --- |
 | macOS, arm64 and x86_64 | `libcharttable.a` | `libcharttable.dylib` |
 | Linux, arm64 and x86_64 | `libcharttable.a` | `libcharttable.so` |
-| Windows, arm64 and x86_64 | `charttable.lib` | `charttable.dll` |
+| Windows, arm64 and x86_64 | `charttable.lib` | `charttable.dll`, with the import library `charttable.dll.lib` |
 
 Linux also gets a Debian package. The released libraries carry their own libwebp and libpng, so nothing else has to be installed first.
 

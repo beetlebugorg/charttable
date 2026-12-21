@@ -354,7 +354,14 @@ pub fn build(b: *std.Build) void {
     if (apple) shared.headerpad_max_install_names = true;
 
     const shared_step = b.step("shared", "Build the shared library + C header");
-    shared_step.dependOn(&b.addInstallArtifact(shared, .{}).step);
+    if (target.result.os.tag == .windows) {
+        // The default name of the import library is charttable.lib, the name of
+        // the static library. charttable.dll.lib lets one prefix have both.
+        shared_step.dependOn(&b.addInstallArtifact(shared, .{ .implib_dir = .disabled }).step);
+        shared_step.dependOn(&b.addInstallLibFile(shared.getEmittedImplib(), "charttable.dll.lib").step);
+    } else {
+        shared_step.dependOn(&b.addInstallArtifact(shared, .{}).step);
+    }
     shared_step.dependOn(&header.step);
 
     // `zig build example -Dtile57=<path>` — the macOS demo.
