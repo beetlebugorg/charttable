@@ -302,6 +302,37 @@ int charttable_idle(charttable *);
 /* Tiles this view is still waiting on, for a progress readout. */
 uint32_t charttable_pending_tiles(charttable *);
 
+/* ---- query --------------------------------------------------------------- */
+
+/* What the style draws at lon/lat and `zoom`, with no surface: a JSON array
+ * of hits in drawing order. Each hit is an object with "layer", "type",
+ * "index" (in the style), "source-layer", "id" (null when the feature has
+ * none), "kind" ("point", "line" or "polygon"), "properties" (the feature's
+ * tile properties) and "values" (the evaluated icon-image, icon-rotate,
+ * icon-size, text-field, text-color, text-size, symbol-sort-key, line-color,
+ * line-width, line-dasharray, line-sort-key, fill-color, fill-opacity,
+ * fill-pattern and fill-sort-key that apply to the layer type). A color is
+ * "#rrggbb", or "#rrggbbaa" when it is not opaque.
+ *
+ * A fill layer hits when a polygon contains the point. A line layer, and a
+ * symbol layer, hit when their geometry is within `tolerance_px` (px at the
+ * query zoom). The layer minzoom/maxzoom, filter and visibility apply.
+ * Expressions see the fractional zoom; tiles come from floor(zoom), clamped
+ * into each source's zoom band. There is no symbol placement and no
+ * collision: a label the renderer hides is still a hit.
+ *
+ * `layers` limits the query to `layer_count` layer ids; NULL means every
+ * layer. Tiles that are not resident are read on the calling thread.
+ *
+ * Returns the hit count (0 or more), or a negative CHARTTABLE_ERR_*.
+ * *out_json is BORROWED and stays valid until the next charttable_query on
+ * this handle or charttable_close. *out_len (optional) is its length without
+ * the NUL. */
+int charttable_query(charttable *, double lon, double lat, double zoom,
+                     double tolerance_px, const char *const *layers,
+                     size_t layer_count, const char **out_json,
+                     size_t *out_len);
+
 /* Draw into the attached surface. Returns 1 if it drew, 0 if there was
  * nothing to draw, negative on error. With CHARTTABLE_NATIVE_GLES_CONTEXT it
  * draws into the framebuffer bound for drawing, at the size of the last
