@@ -352,6 +352,12 @@ pub fn build(b: *std.Build) void {
     // install_name_tool cannot grow the load commands after the fact, so the
     // space has to be reserved at link time.
     if (apple) shared.headerpad_max_install_names = true;
+    // A native shared library names the Vulkan loader, so a C program links
+    // it with no -lvulkan (#16). A cross build has no loader to link, and it
+    // leaves the vk symbols to the host, as the archive does.
+    if (use_vk and !android and target.query.isNative()) {
+        shared.root_module.linkSystemLibrary("vulkan", .{});
+    }
 
     const shared_step = b.step("shared", "Build the shared library + C header");
     shared_step.dependOn(&b.addInstallArtifact(shared, .{}).step);
