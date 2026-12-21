@@ -24,9 +24,7 @@ pub const Error = error{
     OutOfMemory,
 };
 
-const c = if (have) @cImport({
-    @cInclude("webp/decode.h");
-}) else struct {};
+const c = if (have) @import("c_webp") else struct {};
 
 /// Whether these bytes are a WebP at all: "RIFF" size "WEBP".
 pub fn looksLikeWebp(bytes: []const u8) bool {

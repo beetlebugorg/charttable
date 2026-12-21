@@ -4,9 +4,34 @@ const codecs = @import("build/codecs.zig");
 /// release passes the tag as `-Dversion` instead.
 const zon = @import("build.zig.zon");
 
+/// The path of a file below the build root. It is absolute when the build
+/// root is absolute.
+fn pathFromRoot(b: *std.Build, rel: []const u8) []const u8 {
+    return b.root.joinString(b.allocator, rel) catch @panic("OOM");
+}
+
+/// The SDK root of an Xcode cross build (`-Dsysroot`). The configure phase
+/// cannot read the `--sysroot` flag of `zig build`, so the path comes in as a
+/// build option.
+var sysroot_opt: ?[]const u8 = null;
+
+/// A Zig module of C declarations: translate-c of a header that holds
+/// `text`. It replaces @cImport, which this version of Zig does not have.
+fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, name: []const u8, text: []const u8) *std.Build.Step.TranslateC {
+    const wf = b.addWriteFiles();
+    const h = wf.add(b.fmt("{s}.h", .{name}), text);
+    return b.addTranslateC(.{
+        .root_source_file = h,
+        .target = target,
+        .optimize = .fast,
+        .link_libc = true,
+    });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    sysroot_opt = b.option([]const u8, "sysroot", "SDK root for an Xcode cross build");
     const apple = switch (target.result.os.tag) {
         .macos, .ios, .visionos => true,
         else => false,
@@ -76,7 +101,7 @@ pub fn build(b: *std.Build) void {
 
     const ct_opts = b.addOptions();
     // NUL-terminated, so charttable_version() hands the pointer straight to C.
-    ct_opts.addOption([:0]const u8, "version", b.allocator.dupeZ(u8, version) catch @panic("OOM"));
+    ct_opts.addOption([:0]const u8, "version", b.allocator.dupeSentinel(u8, version, 0) catch @panic("OOM"));
     ct_opts.addOption(bool, "webp", use_webp);
     ct_opts.addOption(bool, "libpng", use_libpng);
     // Which renderer src/gpu/gpu.zig selects on Windows.
@@ -85,17 +110,70 @@ pub fn build(b: *std.Build) void {
     // Where the vendored spec conformance fixtures live (absolute, so the
     // test binary finds them regardless of its own cwd). The harness skips
     // itself when the directory is absent.
-    ct_opts.addOption([]const u8, "spec_fixture_dir", b.pathFromRoot("test/spec/expression"));
-    ct_opts.addOption([]const u8, "report_path", b.pathFromRoot("test/spec/conformance-failures.txt"));
-    ct_opts.addOption([]const u8, "assets_dir", b.pathFromRoot("test/assets"));
-    ct_opts.addOption([]const u8, "out_dir", b.pathFromRoot("zig-out"));
+    ct_opts.addOption([]const u8, "spec_fixture_dir", pathFromRoot(b, "test/spec/expression"));
+    ct_opts.addOption([]const u8, "report_path", pathFromRoot(b, "test/spec/conformance-failures.txt"));
+    ct_opts.addOption([]const u8, "assets_dir", pathFromRoot(b, "test/assets"));
+    ct_opts.addOption([]const u8, "out_dir", pathFromRoot(b, "zig-out"));
+
+    // The C declarations that the Zig code imports. Each one is translate-c of
+    // a small header, with the include paths of the module that uses it.
+    const c_vk = if (use_vk) cModule(b, target, "c_vk", if (android)
+        \\#define VK_USE_PLATFORM_ANDROID_KHR 1
+        \\#include <vulkan/vulkan.h>
+        \\#include <android/native_window.h>
+        \\#include <android/log.h>
+        \\
+    else
+        \\#include <vulkan/vulkan.h>
+        \\
+    ) else null;
+    const c_metal = if (apple) cModule(b, target, "c_metal", "#include \"metal_shim.h\"\n") else null;
+    const c_webp = if (use_webp) cModule(b, target, "c_webp", "#include <webp/decode.h>\n") else null;
+    const c_png = if (use_libpng) cModule(b, target, "c_png", "#include <png.h>\n") else null;
+    var c_steps: [4]*std.Build.Step.TranslateC = undefined;
+    var c_count: usize = 0;
+    for ([_]?*std.Build.Step.TranslateC{ c_vk, c_metal, c_webp, c_png }) |o| if (o) |tc| {
+        c_steps[c_count] = tc;
+        c_count += 1;
+    };
+    const cs = c_steps[0..c_count];
+    if (c_vk) |tc| tc.addIncludePath(b.path("vendor/vulkan/include"));
+    if (c_metal) |tc| tc.addIncludePath(b.path("src/gpu"));
+    if (android) for (cs) |tc| {
+        // See the note on bionic below.
+        tc.defineCMacro("_Nonnull", "");
+        tc.defineCMacro("_Nullable", "");
+        tc.defineCMacro("_Null_unspecified", "");
+    };
+    if (sysroot_opt) |sr| for (cs) |tc| {
+        tc.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include" }) });
+        if (apple) tc.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sr, "System/Library/Frameworks" }) });
+    };
+    if (use_webp or use_libpng) {
+        if (codec_source and codec_dir == null) {
+            if (c_webp) |tc| codecs.addIncludePaths(b, &.{tc}, true, false);
+            if (c_png) |tc| codecs.addIncludePaths(b, &.{tc}, false, true);
+        } else if (codec_dir) |dir| {
+            for (cs) |tc| tc.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ dir, "include" }) });
+        } else if (target.result.os.tag == .macos) {
+            for (cs) |tc| tc.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
+        }
+    }
+    const c_mods = [_]struct { []const u8, ?*std.Build.Step.TranslateC }{
+        .{ "c_vk", c_vk }, .{ "c_metal", c_metal }, .{ "c_webp", c_webp }, .{ "c_png", c_png },
+    };
+    var c_created: [4]?*std.Build.Module = @splat(null);
+    for (c_mods, 0..) |e, i| if (e[1]) |tc| {
+        c_created[i] = tc.createModule();
+    };
 
     // Both modules take the same configuration. Only the test module names the
     // Vulkan loader (below), so no artifact a consumer takes away carries it.
     for ([_]*std.Build.Module{ mod, test_mod }) |m| {
+        for (c_mods, c_created) |e, cm| if (cm) |x| m.addImport(e[0], x);
         if (android) {
             // bionic's nullability-on-array declarations ("const struct timeval
-            // _Nonnull [2]") break translate-c, and the @cImports here (png.h,
+            // _Nonnull [2]") break translate-c, and the C imports here (png.h,
             // vulkan.h) reach sys/ headers through the NDK sysroot. The
             // annotations are hints only; defining them empty drops them for our
             // parse and the C compiles alike — the same neutralisation
@@ -174,7 +252,7 @@ pub fn build(b: *std.Build) void {
         }
 
         if (apple) {
-            m.addIncludePath(b.path("src/gpu")); // metal_shim.h for the @cImport
+            m.addIncludePath(b.path("src/gpu")); // metal_shim.h for the shim
             // Manual retain/release on purpose — objects live in C structs
             // (same pattern as lookout-marine's build.zig).
             m.addCSourceFile(.{
@@ -190,7 +268,7 @@ pub fn build(b: *std.Build) void {
         // this module's C sources, and a framework header that includes a plain
         // one (Security.h -> libDER/DERItem.h) stops resolving. The host build
         // passes a sysroot on every Xcode cross build.
-        if (b.sysroot) |sr| {
+        if (sysroot_opt) |sr| {
             m.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include" }) });
             // The SDK's frameworks, for the same reason. A NATIVE macOS build
             // finds these by asking xcrun where the SDK is. Naming -Dtarget
@@ -283,7 +361,7 @@ pub fn build(b: *std.Build) void {
         exe_mod.link_libc = true;
         const exe = b.addExecutable(.{ .name = "chartview", .root_module = exe_mod });
 
-        var flags: std.ArrayListUnmanaged([]const u8) = .empty;
+        var flags: std.ArrayList([]const u8) = .empty;
         flags.appendSlice(b.allocator, &.{ "-O2", "-fobjc-arc" }) catch @panic("OOM");
         if (tile57_path) |tp| {
             flags.append(b.allocator, "-DUSE_TILE57_COMPOSE") catch @panic("OOM");
@@ -365,7 +443,7 @@ fn linkCodec(
 /// the SDK's own stub outright instead. Without a sysroot the plain system
 /// link is correct.
 fn linkZlib(b: *std.Build, mod: *std.Build.Module) void {
-    if (b.sysroot) |sr| {
+    if (sysroot_opt) |sr| {
         mod.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/lib/libz.tbd" }) });
     } else {
         mod.linkSystemLibrary("z", .{});

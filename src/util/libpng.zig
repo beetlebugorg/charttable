@@ -26,9 +26,7 @@ pub const Error = error{
     OutOfMemory,
 };
 
-const c = if (have) @cImport({
-    @cInclude("png.h");
-}) else struct {};
+const c = if (have) @import("c_png") else struct {};
 
 pub const Image = struct {
     w: u32,
