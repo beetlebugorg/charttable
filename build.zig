@@ -12,7 +12,8 @@ fn pathFromRoot(b: *std.Build, rel: []const u8) []const u8 {
 
 /// The SDK root of an Xcode cross build (`-Dsysroot`). The configure phase
 /// cannot read the `--sysroot` flag of `zig build`, so the path comes in as a
-/// build option.
+/// build option too. Pass both: `--sysroot` goes to every compile and link,
+/// and `-Dsysroot` gives this script the header and framework paths.
 var sysroot_opt: ?[]const u8 = null;
 
 /// A Zig module of C declarations: translate-c of a header that holds

@@ -98,11 +98,13 @@ jobs:
       # The same build the release runs. -Dtarget makes it a CROSS build to zig
       # even on a mac, which takes a different path through the SDK than the
       # native build above. Without this step a tag is where that difference
-      # gets found.
+      # gets found. --sysroot gives the SDK to the linker; -Dsysroot gives it
+      # to build.zig for the header and framework paths.
       - name: Build the way a release does
         run: |
+          sdk="$(xcrun --show-sdk-path)"
           zig build lib shared -Doptimize=fast -Dcodec-source \
-            -Dtarget=aarch64-macos -Dsysroot="$(xcrun --show-sdk-path)"
+            -Dtarget=aarch64-macos --sysroot "$sdk" -Dsysroot="$sdk"
 
       - name: Build the chart demo
         run: zig build example
