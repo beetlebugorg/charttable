@@ -120,11 +120,36 @@ pub fn addFromSource(
     return ready;
 }
 
+/// The include paths of the codec sources, for the translate-c steps of
+/// the C imports of charttable.
+pub fn addIncludePaths(
+    b: *std.Build,
+    tcs: []const *std.Build.Step.TranslateC,
+    want_webp: bool,
+    want_libpng: bool,
+) void {
+    if (want_webp) if (b.lazyDependency("libwebp", .{})) |dep| for (tcs) |tc| {
+        tc.addIncludePath(dep.path("."));
+        tc.addIncludePath(dep.path("src"));
+    };
+    if (want_libpng) {
+        const zdep = b.lazyDependency("zlib", .{}) orelse return;
+        const pdep = b.lazyDependency("libpng", .{}) orelse return;
+        const conf = b.addWriteFiles();
+        _ = conf.addCopyFile(pdep.path("scripts/pnglibconf.h.prebuilt"), "pnglibconf.h");
+        for (tcs) |tc| {
+            tc.addIncludePath(zdep.path("."));
+            tc.addIncludePath(conf.getDirectory());
+            tc.addIncludePath(pdep.path("."));
+        }
+    }
+}
+
 fn addWebp(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) bool {
     const dep = b.lazyDependency("libwebp", .{}) orelse return false;
     const root = dep.path(".");
     // libwebp's own sources include "src/dec/...", so they resolve against the
-    // package root; charttable's @cImport asks for "webp/decode.h", which
+    // package root; charttable's C import asks for "webp/decode.h", which
     // resolves against src/.
     mod.addIncludePath(root);
     mod.addIncludePath(dep.path("src"));
@@ -162,7 +187,7 @@ fn addPng(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarge
     const pdep = b.lazyDependency("libpng", .{}) orelse return false;
 
     const zroot = zdep.path(".");
-    mod.addIncludePath(zroot); // zlib.h, for libpng and for the charttable @cImport
+    mod.addIncludePath(zroot); // zlib.h, for libpng and for the charttable C import
     // Off Windows zlib's gz* io calls read/write/lseek/close; without the
     // define it leaves them implicitly declared, an error under C99.
     if (target.result.os.tag == .windows) {

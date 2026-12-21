@@ -10,11 +10,7 @@ const builtin = @import("builtin");
 /// window handle.
 pub const android = builtin.target.abi == .android or builtin.target.abi == .androideabi;
 
-pub const c = if (android) @cImport({
-    @cDefine("VK_USE_PLATFORM_ANDROID_KHR", "1");
-    @cInclude("vulkan/vulkan.h");
-    @cInclude("android/native_window.h");
-    @cInclude("android/log.h"); // __android_log_print + the ANDROID_LOG_* levels
-}) else @cImport({
-    @cInclude("vulkan/vulkan.h");
-});
+/// The translate-c module of build.zig. On Android it also has
+/// VK_USE_PLATFORM_ANDROID_KHR, android/native_window.h, and android/log.h
+/// (__android_log_print and the ANDROID_LOG_* levels).
+pub const c = @import("c_vk");
