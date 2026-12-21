@@ -302,7 +302,7 @@ pub const Map = struct {
     build_done: std.atomic.Value(bool) = .init(false),
     build_have: std.ArrayListUnmanaged(u64) = .empty,
     /// Outgoing-level raster tiles the build in flight draws fading OUT
-    /// under the incoming level (specs/zoom-shake.md: the level swap was the
+    /// under the incoming level (the level swap was the
     /// DEM half of the shake). Chosen on the owner thread when the build is
     /// decided; the worker only reads it.
     build_fade_out: std.ArrayListUnmanaged(u64) = .empty,
@@ -1508,7 +1508,7 @@ pub const Map = struct {
     /// Decide the raster cross-fade for the build about to start: a raster
     /// source whose tile LEVEL changed keeps its outgoing level for one more
     /// scene, fading out under the incoming one, instead of the whole
-    /// picture snapping at adoption (specs/zoom-shake.md — over a DEM-shaded
+    /// picture snapping at adoption (over a DEM-shaded
     /// chart the swap repainted every water pixel at once). Owner thread:
     /// the worker only reads what this writes.
     fn chooseFades(self: *Map, have: []const u64) !void {
@@ -2188,7 +2188,7 @@ test "Map: a zoom-curve line width re-brackets on an integer crossing; a flat on
 
     // The polygon's ring stroked by a line layer whose width doubles per
     // level: the scene carries a baked width slope bracketed on the build's
-    // integer zoom (specs/zoom-shake.md).
+    // integer zoom during a zoom.
     const zoomy_style =
         \\{"version": 8,
         \\ "sources": {"chart": {"type": "vector", "tiles": ["x/{z}/{x}/{y}"]}},

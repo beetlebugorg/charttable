@@ -76,7 +76,7 @@ pub const Vertex = extern struct {
     /// exp2(wscaleS(wscale_q) * zoom_t), so a line whose style width is a
     /// zoom curve keeps FOLLOWING the camera between rebuilds instead of
     /// holding the width it was built at and snapping on adoption — the
-    /// per-adoption width snap of the zoom shake (specs/zoom-shake.md).
+    /// per-adoption width snap of the zoom shake during a zoom.
     /// WSCALE_FLAT (the offsets don't move) is the value for everything
     /// that is not a zoom-curve line width.
     wscale_q: u8 = WSCALE_FLAT,

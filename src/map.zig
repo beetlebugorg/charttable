@@ -137,7 +137,7 @@ const PaintKind = struct {
 /// baked offsets need a width slope (Vertex.wscale_q) so the drawn width
 /// keeps following the camera BETWEEN rebuilds. Without it the width holds
 /// what the build evaluated and snaps on adoption, which is the width half
-/// of the zoom shake (specs/zoom-shake.md).
+/// of the zoom shake.
 fn widthZoomy(sl: *const styles.Layer) bool {
     const lp = sl.get("line-width") orelse return false;
     return lp.class == .zoom_only or lp.class == .zoom_and_data;
@@ -288,7 +288,7 @@ pub const RasterTile = struct {
     w: u32,
     h: u32,
     rgba: []const u8,
-    /// Cross-fade role for this tile's quads (specs/zoom-shake.md): when a
+    /// Cross-fade role for this tile's quads: when a
     /// gesture swaps a raster source's tile level, the outgoing level rides
     /// one more scene fading OUT underneath while the incoming one fades IN,
     /// instead of the whole picture snapping at adoption. The layout bakes
@@ -2517,7 +2517,7 @@ test "buildScene: a zoom-and-data color bakes the pair the shader mixes" {
 
 // A zoom-curve line width cannot be baked still: the camera drifts from the
 // build zoom for the length of a gesture, and re-baking on adoption is the
-// width snap of specs/zoom-shake.md. The layout bakes a SLOPE instead
+// width snap of the zoom shake. The layout bakes a SLOPE instead
 // (Vertex.wscale_q), corrected so drawn = baked * 2^(slope * zoom_t) passes
 // through the true width at the build zoom.
 test "buildScene: a zoom-curve line width bakes a slope through the true width" {
