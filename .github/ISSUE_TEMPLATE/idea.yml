@@ -1,0 +1,50 @@
+# The fields of an idea of ISSUES.md. The owner decides which ideas the
+# project accepts. Work starts only with the approval of the owner.
+name: Idea
+description: A change or a new feature, with the facts for the decision.
+title: "Idea: "
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Give one idea. Search the issues first. The owner decides which ideas the project accepts. The format is in [ISSUES.md](https://github.com/beetlebugorg/charttable/blob/main/ISSUES.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: Who needs it, and what they do today in its place. Start with the problem, then give the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: The API
+      description: The functions or the options that you propose, in C or Zig, with one example.
+    validations:
+      required: true
+  - type: textarea
+    id: rules
+    attributes:
+      label: What it must not break
+      description: The design of DESIGN.md - the published style spec, one handle with one lock, borrowed results, and no knowledge of one kind of map. Say how the idea keeps these rules.
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: Your guess.
+      options:
+        - A small change
+        - A new call
+        - A new module
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What you tried, and why it does not solve the problem.
+    validations:
+      required: true

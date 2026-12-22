@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Dependabot does not read build.zig.zon, so it updates only the actions
+  # of the workflows.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

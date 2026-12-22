@@ -1,0 +1,9 @@
+#!/bin/sh
+# The format check of CI (.github/workflows/ci.yml): it stops a commit with
+# Zig code that is not formatted. To turn it on in a clone:
+#
+#   git config core.hooksPath .githooks
+if ! "${ZIG:-zig}" fmt --check src/ build/ build.zig; then
+	echo "pre-commit: the format of the files above is wrong. Run: zig fmt src/ build/ build.zig" >&2
+	exit 1
+fi

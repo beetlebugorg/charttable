@@ -1,0 +1,76 @@
+# The fields of a bug of ISSUES.md. The coordinator runs the command and
+# must see the fault. Work starts only with the approval of the owner.
+name: Bug
+description: A fault of the library or of a drawing, with the facts to see it again.
+title: "Bug: "
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Give one bug. Search the issues first. Paste text as text. Leave out private data: names, user names, host names, home folder paths, tokens, and keys. Report a security problem in private ([SECURITY.md](https://github.com/beetlebugorg/charttable/blob/main/SECURITY.md)). The format is in [ISSUES.md](https://github.com/beetlebugorg/charttable/blob/main/ISSUES.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The string of `charttable_version()`, or the commit of your build.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The OS, its version, and the CPU, such as `Ubuntu 24.04, x86_64` or `macOS 15, arm64`.
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: Install
+      description: A release download, Homebrew, or a build of a commit.
+    validations:
+      required: true
+  - type: input
+    id: backend
+    attributes:
+      label: Backend
+      description: Metal, Vulkan, D3D12, or OpenGL ES, and the GPU.
+    validations:
+      required: true
+  - type: textarea
+    id: style
+    attributes:
+      label: Style and tiles
+      description: The smallest style JSON that shows the fault, and the tiles and where they came from. Do not attach tiles with a license that forbids it.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact API calls with their arguments, such as `charttable_set_view(h, &view)` with the view, or the command line of the example.
+      render: c
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: The result that you expect, as text.
+    validations:
+      required: true
+  - type: textarea
+    id: got
+    attributes:
+      label: Got
+      description: The result that you got, as text - the output, the status, the error message, and the text of `charttable_style_diagnostics()`.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: how-often
+    attributes:
+      label: How often
+      description: Each time, or how many runs of how many.
+    validations:
+      required: true

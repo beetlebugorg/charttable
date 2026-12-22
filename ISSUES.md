@@ -11,6 +11,8 @@ This page is for a person or an AI agent who opens a GitHub issue of charttable 
 - Start the title with **Bug**, **Idea**, or **Question**, and give the facts below.
 - Do not report a security problem in an issue. Report it in private to the owner of the repository.
 
+The web page of GitHub has a form for each topic, with the fields below. [SECURITY.md](SECURITY.md) has the address for a private report.
+
 ## How to write
 
 - Follow [WRITING.md](WRITING.md): short sentences, one fact each.
