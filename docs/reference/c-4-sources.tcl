@@ -1,0 +1,172 @@
+# The C API: sources (include/charttable.h).
+
+command charttable_add_source_pmtiles {
+    group {c:Sources}
+    synopsis {int charttable_add_source_pmtiles(charttable *, const char *name,
+                                  const char *path);}
+    summary {Gives a source of the style the tiles of a local PMTiles archive.}
+    description {
+        The archive must be a PMTiles file of version 3 with vector tiles, MVT or MLT. The directories and the tiles have no compression or gzip. For raster tiles, use `charttable_add_source_provided_opts`: this function reads each tile as a vector tile.
+
+        Set the style first. The call reads the source `name` of the style: its `encoding` selects the decoder, and its `maxzoom` limits the tiles. Without an `encoding`, the tile type of the archive selects the decoder.
+
+        A second call with the same name adds an archive to the source. For each tile, an archive with bounds that contain the whole tile comes first, and then the archive whose highest zoom is the nearest to the zoom of the tile. Add all the archives of a source before the first `charttable_tick`, because the map keeps the answers that it has, also the answer that there is no tile.
+
+        The library maps the file into memory. The file must stay in place, with no change, until `charttable_close`. There is no function that removes a source. [Draw local PMTiles archives](../../guides/offline-pmtiles/) has a full example.
+    }
+    argument name { summary {The name of the source in the style. The call copies it.} }
+    argument path { summary {The path of the file. A relative path starts at the working directory of the process.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    status CHARTTABLE_ERR_SOURCE {The file does not open, it is not a PMTiles file of version 3, or the map has 8 sources already.}
+    status CHARTTABLE_ERR_MEMORY {An allocation failed.}
+    code c {
+        if (charttable_add_source_pmtiles(ct, "osm", "region.pmtiles") != CHARTTABLE_OK)
+            fprintf(stderr, "cannot open region.pmtiles\n");
+    }
+    see {charttable_add_source_provided charttable_set_style_json charttable_idle}
+    zig {
+        synopsis {pub fn bindPmtiles(self: *Map, name: []const u8, archive: *caches.PmtilesSource) !usize}
+        synopsis {pub fn bindPmtilesLibrary(self: *Map, name: []const u8, lib: *caches.PmtilesLibrary) !usize}
+        synopsis {pub fn bindRasterPmtiles(self: *Map, name: []const u8, archive: *caches.PmtilesSource) !usize}
+        description {
+            `bindPmtiles` binds one archive, `bindPmtilesLibrary` binds many archives as one source, and `bindRasterPmtiles` binds an archive of PNG or WebP tiles. The last one has no C form. Each gives the index of the source.
+
+            The caller opens the archive with `charttable.pmtiles.Reader.open`. The reader and the `PmtilesSource` or the `PmtilesLibrary` must live until `Map.deinit`, and then the caller frees them. The errors are `error.TooManySources` and `error.OutOfMemory`.
+        }
+        code {
+            // Before the `defer map.deinit()`, so that the reader lives longer.
+            var reader = try charttable.pmtiles.Reader.open(gpa, io, "region.pmtiles");
+            defer reader.deinit();
+            var archive: charttable.cache.PmtilesSource = .{ .reader = &reader };
+            _ = try map.bindPmtiles("osm", &archive);
+        }
+    }
+}
+
+command charttable_add_source_provided {
+    group {c:Sources}
+    synopsis {int charttable_add_source_provided(charttable *, const char *name);}
+    summary {Makes the host give the tiles of a source, with the default options.}
+    description {
+        The call is `charttable_add_source_provided_opts` with NULL options. When the style has a source with this name, the kind, the encoding, and the highest zoom come from the style. If not, the source has MVT vector tiles for the zoom levels 0 to 22.
+
+        Set the style first, and set the function that gets the requests with `charttable_set_resource_provider`.
+    }
+    argument name { summary {The name of the source in the style. The call copies it.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    status CHARTTABLE_ERR_SOURCE {The map has 8 sources already.}
+    status CHARTTABLE_ERR_MEMORY {An allocation failed.}
+    code c {
+        charttable_set_resource_provider(ct, on_tile, NULL);
+        charttable_add_source_provided(ct, "osm");
+    }
+    see {charttable_add_source_provided_opts charttable_set_resource_provider charttable_resource_respond}
+    zig {
+        synopsis {pub fn bindProvider(self: *Map, name: []const u8, p: *providers.Provider) !usize}
+        description {The host makes a `charttable.provider.Provider` with `Provider.init(gpa)`. The provider must live until `Map.deinit`, and then the caller frees it with `Provider.deinit`. The errors are `error.TooManySources` and `error.OutOfMemory`.}
+        code {
+            // Before the `defer map.deinit()`, so that the provider lives longer.
+            var tiles = charttable.provider.Provider.init(gpa);
+            defer tiles.deinit();
+            _ = try map.bindProvider("osm", &tiles);
+        }
+    }
+}
+
+command charttable_add_source_provided_opts {
+    group {c:Sources}
+    synopsis {int charttable_add_source_provided_opts(charttable *, const char *name,
+                                        const charttable_provided_opts *);}
+    summary {Makes the host give the tiles of a source, with a kind, an encoding, and a zoom range.}
+    description {
+        The style wins over the options. When the style has a source with this name at the time of the call, its `type`, `encoding`, and `maxzoom` replace `kind`, `encoding`, and `maxzoom`. The `minzoom` always comes from the options, because the call does not read the `minzoom` of the style.
+
+        > [!WARNING]
+        > A struct with only zeros is not the default. It has `maxzoom` 0, so a source that the style does not name gives only the tile of zoom 0. Give NULL for the defaults, or set `maxzoom`.
+
+        The zoom range has a limit of 22. A `maxzoom` below `minzoom` counts as `minzoom`. Above `maxzoom` the map draws the tiles of `maxzoom` larger.
+
+        A second call with the same name replaces the earlier binding. The map keeps the tiles that it has.
+    }
+    argument name { summary {The name of the source in the style. The call copies it.} }
+    argument opts { summary {A [`charttable_provided_opts`](../../c-api/#structs), or NULL for vector tiles, MVT, and the zoom levels 0 to 22. The call copies it.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    status CHARTTABLE_ERR_SOURCE {The map has 8 sources already.}
+    status CHARTTABLE_ERR_MEMORY {An allocation failed.}
+    code c {
+        /* Vector tiles in MLT, for the zoom levels 0 to 14. */
+        charttable_provided_opts o = { .kind = 0, .encoding = 1, .minzoom = 0, .maxzoom = 14 };
+        charttable_add_source_provided_opts(ct, "osm", &o);
+    }
+    see {charttable_add_source_provided charttable_set_resource_provider charttable_resource_respond}
+    zig {
+        synopsis {pub fn bindProvider(self: *Map, name: []const u8, p: *providers.Provider) !usize}
+        description {Set the fields `kind`, `encoding`, `minzoom`, `maxzoom`, `tile_size`, and `bounds` of the provider before the call. `bounds` is the area with data, in world fractions, and limits the requests. It has no C form.}
+    }
+}
+
+command charttable_set_resource_provider {
+    group {c:Sources}
+    synopsis {void charttable_set_resource_provider(charttable *, charttable_resource_fn cb,
+                                      void *user);}
+    summary {Sets the function that charttable calls for each tile that the host gives.}
+    description {
+        One function serves all the sources of `charttable_add_source_provided`. It gets the number of the request, the name of the source, the tile, and `user`. Answer each request with `charttable_resource_respond`, in the function or later, and from any thread.
+
+        The function runs on the thread that calls `charttable_tick`, `charttable_render`, or `charttable_render_gles`, and with no lock, so it can call this API. It must not call `charttable_close`. `charttable_snapshot_rgba` and `charttable_query` do not call it. A slow function makes the frame slow: start the work and return.
+
+        The map asks for a tile one time while the request has no answer. A request has no time limit. The requests from before this call wait, and the function gets them at the next tick.
+
+        [Give tiles, sprites, and glyphs](../../guides/resources/) has a full example.
+    }
+    argument cb { summary {The function, or NULL to stop the calls. The string `source` is valid only during the call.} }
+    argument user { summary {A pointer of the host. The function gets it in each call.} }
+    code c {
+        /* At the top level of the file: */
+        static void on_tile(uint64_t req_id, const char *source,
+                            uint32_t z, uint32_t x, uint32_t y, void *user) {
+            queue_download(user, req_id, source, z, x, y);
+        }
+    }
+    see {charttable_resource_respond charttable_add_source_provided}
+    zig {
+        synopsis {pub fn drain(self: *Provider, out: *std.ArrayListUnmanaged(Request), gpa: Allocator) void}
+        description {The Zig API has no callback. After each `Map.update`, take the new requests of each provider with `drain`, a method of `charttable.provider.Provider`. It appends them to the list. A `Request` has the fields `id`, `z`, `x`, and `y`. The ids of two providers can be the same, so keep the provider with the id, or set the field `id_bias` of each one.}
+    }
+}
+
+command charttable_resource_respond {
+    group {c:Sources}
+    synopsis {void charttable_resource_respond(charttable *, uint64_t req_id,
+                                 const uint8_t *bytes, size_t len, int status);}
+    summary {Gives charttable the answer to one tile request.}
+    description {
+        The bytes are one tile with no compression around it. charttable does not decompress gzip here. A vector tile is MVT or MLT, and a raster tile is PNG or WebP. There is no JPEG decoder.
+
+        | Status | Value | Meaning |
+        |---|---|---|
+        | `CHARTTABLE_RESOURCE_OK` | 0 | The bytes are the tile. |
+        | `CHARTTABLE_RESOURCE_EMPTY` | 1 | There is no such tile. |
+        | `CHARTTABLE_RESOURCE_FAILED` | 2 | The host cannot get the tile. |
+
+        Each other value counts as `CHARTTABLE_RESOURCE_FAILED`, and so does a body of more than 32 MiB. The map keeps the answers 1 and 2 and does not ask again for that tile. To try again later, do not answer until you have the bytes.
+
+        Any thread can call the function. A number that is unknown or that has an answer already has no effect. The tile decodes on a worker thread, and a later `charttable_tick` uses it.
+    }
+    argument req_id { summary {The number of the request.} }
+    argument bytes { summary {The tile, for the status 0. The call copies it. NULL counts as an empty body.} }
+    argument len { summary {The length in bytes.} }
+    argument status { summary {One of the three values of the table.} }
+    code c {
+        charttable_resource_respond(ct, req_id, body, body_len, CHARTTABLE_RESOURCE_OK);
+        charttable_resource_respond(ct, other_id, NULL, 0, CHARTTABLE_RESOURCE_EMPTY);
+    }
+    see {charttable_set_resource_provider charttable_pending_tiles}
+    zig {
+        synopsis {pub fn respond(self: *Provider, req_id: u64, bytes: []const u8, status: Status) void}
+        description {`respond` is a method of `charttable.provider.Provider`. The status is `.ok`, `.empty`, or `.failed`. The provider has a lock, so any thread can call `respond` and `drain`. The Zig function has no limit of the length.}
+    }
+}

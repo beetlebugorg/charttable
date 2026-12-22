@@ -12,3 +12,11 @@ examples/macos/chartview
 # Where scripts/package-release.sh builds and stages a release
 out/
 dist/
+
+# Flight Manual: the built site, and the cache of the search by meaning
+_site/
+.fm-cache/
+
+# Editor and OS
+*.swp
+.DS_Store

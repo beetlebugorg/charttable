@@ -1,0 +1,87 @@
+name: Docs
+
+# Checks and builds the docs site of site.fm with Flight Manual. A push to
+# main also publishes it with GitHub Pages. The settings of the repository
+# must have GitHub Actions as the source of Pages.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "docs/**"
+      - "site.fm"
+      - "README.md"
+      - "include/charttable.h"
+      - "src/capi.zig"
+      - "src/map_object.zig"
+      - "scripts/docs-check.sh"
+      - "tools/check-reference.tcl"
+      - ".github/pages-404.html"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run for each branch: a new push cancels the run before it.
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The form of the headings, and one entry of the reference for each
+      # function of the header.
+      - name: Check the pages
+        run: scripts/docs-check.sh
+
+      # The entries of the reference against the header, src/capi.zig, and
+      # the Zig type Map.
+      - name: Check the reference
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tcl
+          tclsh tools/check-reference.tcl
+
+      # The model of the search by meaning: the build uses the last one
+      # again when the text changes little.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .fm-cache
+          key: fm-cache-${{ github.run_id }}
+          restore-keys: fm-cache-
+
+      # The action downloads the program of the release of its tag, checks
+      # its SHA-256, and builds the site into _site/.
+      - uses: beetlebugorg/flight-manual@v1.0.0-alpha.11
+        with:
+          args: -strict
+          check: true
+
+      - name: Add the 404 page
+        run: cp .github/pages-404.html _site/404.html
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

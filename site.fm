@@ -1,0 +1,50 @@
+# The docs site of charttable, built by Flight Manual:
+#
+#   flight-manual build -strict _site
+#
+# The plugin docs/fm/reference.tcl makes the pages of the reference from
+# docs/reference/*.tcl. The pictures of the pages are in docs/docs/img/.
+format  1
+title   charttable
+url     https://beetlebug.org/charttable/
+description {charttable is a native map renderer in Zig for the MapLibre style spec, with a C API and a Zig API.}
+repo    https://github.com/beetlebugorg/charttable
+style   docs/fm/style
+panel   1
+plugins {docs/fm/reference.tcl}
+search  1
+code_languages {c C zig Zig}
+reference {docs/reference reference}
+allow   file
+icons   {docs/fm/favicon.svg}
+assets {
+    docs/docs/img img
+}
+pages {
+    group Start
+    docs/docs/intro.md               ""                     Introduction
+    docs/docs/installation.md        installation/          Installation
+    docs/docs/getting-started.md     getting-started/       "Getting started"
+    group Concepts
+    docs/docs/concepts/scene.md      concepts/scene/        "The map and the scene"
+    docs/docs/concepts/styles.md     concepts/styles/       Styles
+    docs/docs/concepts/tiles.md      concepts/tiles/        "Sources and tiles"
+    docs/docs/concepts/frames.md     concepts/frames/       "Frames and the camera"
+    docs/docs/architecture.md        architecture/          Architecture
+    docs/docs/style-support.md       style-support/         "Style spec support"
+    group Guides
+    docs/docs/c-api.md               c-api/                 "Use the C API"
+    docs/docs/guides/c-program.md    guides/c-program/      "Use the C API in a C program"
+    docs/docs/zig-api.md             zig-api/               "Use the Zig API"
+    docs/docs/guides/zig.md          guides/zig/            "Use charttable in a Zig program"
+    docs/docs/guides/embed.md        guides/embed/          "Draw in a window of your app"
+    docs/docs/guides/gles-host.md    guides/gles-host/      "Draw in an OpenGL ES context"
+    docs/docs/guides/resources.md    guides/resources/      "Give tiles, sprites, and glyphs"
+    docs/docs/guides/offline-pmtiles.md guides/offline-pmtiles/ "Draw local PMTiles archives"
+    docs/docs/guides/troubleshoot.md guides/troubleshoot/   Troubleshoot
+    group More
+    docs/docs/glossary.md            glossary/              Glossary
+    docs/docs/faq.md                 faq/                   FAQ
+    docs/docs/limitations.md         limitations/           "Known limitations"
+    docs/docs/contributing.md        contributing/          Contributing
+}
