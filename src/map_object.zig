@@ -620,7 +620,7 @@ pub const Map = struct {
         self.cam.clampY();
     }
 
-    /// Set the physical size multiplier. Uniform-only: no rebuild.
+    /// Set the physical size multiplier. A new value builds the scene again.
     pub fn setSizeScale(self: *Map, scale: f32) void {
         self.waitForBuild();
         if (!(scale > 0) or scale == self.size_scale) return;

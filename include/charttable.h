@@ -1,4 +1,4 @@
-/* charttable — a native map renderer implementing the MapLibre style spec.
+/* charttable: a native map renderer that implements the MapLibre style spec.
  *
  * One opaque handle, one mutex behind it. Every function here is safe to call
  * from any thread and is serialized internally, with ONE exception that is a
@@ -44,35 +44,45 @@ extern "C" {
 typedef struct charttable charttable;
 
 typedef struct {
-    uint32_t workers;     /* tile decode threads; 0 = default */
-    uint64_t cache_bytes; /* resident decoded-tile budget; 0 = default */
+    uint32_t workers;     /* tile decode threads, at most 16; 0 = 3 */
+    uint64_t cache_bytes; /* resident decoded-tile budget; 0 = 96 MiB */
 } charttable_options;
 
 typedef struct {
     double lon;
     double lat;
     double zoom;
-    double bearing_deg;
+    double bearing_deg; /* a positive value turns the picture clockwise: the
+                         * opposite sign of `bearing` in the style spec */
 } charttable_view;
 
 /* Called once per image name the style asks for and the sprite cannot
  * resolve. `name` is borrowed for the call. Answer with charttable_add_image;
- * calling it from inside this callback is supported. */
+ * calling it from inside this callback is supported. While the map has no
+ * sprite and no image, no name is reported. */
 typedef void (*charttable_missing_image_fn)(const char *name, void *user);
 
 /* ---- lifecycle ---------------------------------------------------------- */
 
+/* Make a map. With NULL, the map has the default options. Returns NULL when an allocation
+ * fails. charttable_close frees the map, its surface and its archives, and
+ * must be the last call: no other thread may be in a call with the handle. */
 charttable *charttable_open(const charttable_options *opts);
 void charttable_close(charttable *);
 
-/* How to interpret the `native` handle passed to charttable_attach_surface. */
+/* How to interpret the `native` handle passed to charttable_attach_surface.
+ * This header declares no type for the structs of the window kinds: the host
+ * declares its own struct with the members in the order given here. */
 typedef enum {
     CHARTTABLE_NATIVE_NONE = 0,            /* offscreen only (snapshot) */
     CHARTTABLE_NATIVE_METAL_LAYER = 1,     /* CAMetalLayer*  (metal backend) */
-    CHARTTABLE_NATIVE_WIN32_HWND = 4,      /* charttable_win32_window* (vk, d3d12) */
-    CHARTTABLE_NATIVE_X11_WINDOW = 5,      /* charttable_x11_window*     (vk) */
+    CHARTTABLE_NATIVE_WIN32_HWND = 4,      /* struct { void *hinstance; void
+                                            * *hwnd; }* (vk, d3d12) */
+    CHARTTABLE_NATIVE_X11_WINDOW = 5,      /* struct { void *display; unsigned
+                                            * long window; }* (vk) */
     CHARTTABLE_NATIVE_ANDROID_WINDOW = 7,  /* ANativeWindow*             (vk) */
-    CHARTTABLE_NATIVE_WAYLAND_SURFACE = 8, /* charttable_wayland_surface* (vk) */
+    CHARTTABLE_NATIVE_WAYLAND_SURFACE = 8, /* struct { void *display; void
+                                            * *surface; }* (vk) */
     CHARTTABLE_NATIVE_D3D12_PANEL = 10,    /* no handle (d3d12 backend): the
                                             * renderer makes a composition
                                             * swapchain and the host composes
@@ -121,7 +131,9 @@ typedef struct {
 
 /* Create the render surface. `native` is a CAMetalLayer* when kind is
  * CHARTTABLE_NATIVE_METAL_LAYER, NULL for CHARTTABLE_NATIVE_D3D12_PANEL and
- * for offscreen-only rendering. */
+ * for offscreen-only rendering. It replaces an attached surface. It sets the
+ * view to w_px x h_px points, so with a density other than 1 call
+ * charttable_set_pixel_density and then charttable_resize after it. */
 int charttable_attach_surface(charttable *, int kind, void *native,
                               uint32_t w_px, uint32_t h_px);
 void charttable_detach_surface(charttable *);
@@ -131,24 +143,30 @@ void charttable_detach_surface(charttable *);
  * renderer keeps ownership and rebuilds its buffers on charttable_resize, so
  * drop your reference before charttable_detach_surface. */
 void *charttable_d3d12_swapchain(charttable *);
+
+/* The size of the view in points. It works with no surface too. */
 int charttable_resize(charttable *, uint32_t w_pt, uint32_t h_pt);
+
+/* Pixels for each point. It belongs to the surface: with no surface it has no
+ * effect, and a new surface needs it again. A value that is not between 0.2
+ * and 8 is ignored. */
 void charttable_set_pixel_density(charttable *, float density);
 
 /* The physical size multiplier for symbols, text and line widths. S-52
  * specifies symbol sizes in millimeters and the sprite is rasterized at the
  * catalogue's own px-per-mm, so a host that wants those physical sizes on ITS
  * display passes the ratio here. 1.0 (default) draws sprite cells at their
- * logical size. Uniform-only: no relayout, no re-upload. */
+ * logical size. A new value builds the scene again, because the placement of
+ * the symbols uses the drawn size. A value of 0 or less is ignored. */
 void charttable_set_size_scale(charttable *, float scale);
 
-/* The zoom band the camera may move in (default 0..24). A chart library has
- * a natural floor -- below it every tile in the world is wanted and the data
- * is a smear -- and only the host knows what it is. */
+/* The zoom range of the camera, 0 to 24 by default. Raise the minimum when
+ * the data is not useful at a low zoom. */
 void charttable_set_zoom_range(charttable *, double min_zoom, double max_zoom);
 
-/* The scene contract's struct-layout guard. Compare against the value your
- * build expects: a mismatch means header and library disagree about the
- * vertex/uniform layout, which shades wrong rather than failing. */
+/* A number that changes when the size of a vertex or a uniform type changes.
+ * This header has no constant for it. A host that depends on these types keeps
+ * the number of the version that it was written for, and compares it here. */
 uint32_t charttable_abi_layout(void);
 
 /* The version this library was built as ("0.4.1"), NUL-terminated. The string
@@ -160,8 +178,8 @@ const char *charttable_version(void);
 int charttable_set_style_json(charttable *, const char *json, size_t len);
 
 /* Every degradation the style parse recorded, one per line, NUL-terminated.
- * Borrowed until the next call to this function. Never NULL for a live
- * handle. */
+ * Borrowed until the next call to this function. NULL for a NULL handle, and
+ * when an allocation fails. */
 const char *charttable_style_diagnostics(charttable *, size_t *out_len);
 
 /* Point a style source name at a local pmtiles archive. The decoder follows
@@ -173,7 +191,11 @@ int charttable_add_source_pmtiles(charttable *, const char *name,
 /* Set one paint property from a JSON fragment ("#ff0000", 0.5, or a whole
  * expression). A color or opacity the layer applies uniformly refills the
  * paint stream and never re-lays-out: returns 1 when it was served that way,
- * 0 when it needed a rebuild, negative on error. */
+ * 0 when it needed a rebuild, negative on error. On a fill or line layer with
+ * a uniform color it returns 1 for each other property too, and builds no new
+ * geometry. After a 1, a later build can draw the old value again.
+ * charttable_set_layout_property accepts a paint property too, and always
+ * rebuilds with the new value. */
 int charttable_set_paint_property(charttable *, const char *layer,
                                   const char *name, const char *json_value,
                                   size_t len);
@@ -183,9 +205,9 @@ int charttable_set_layout_property(charttable *, const char *layer,
                                    const char *name, const char *json_value,
                                    size_t len);
 
-/* Replace a layer's filter WHOLESALE; NULL clears it. There is no merge and
- * no partial update -- whatever you pass becomes the ENTIRE filter, and a
- * host that assumes otherwise silently widens what draws. */
+/* Replace the full filter of a layer. NULL removes it, and the layer then
+ * draws each feature. The new filter does not merge with the old one: give
+ * each condition again. */
 int charttable_set_filter(charttable *, const char *layer,
                           const char *json_filter, size_t len);
 
@@ -196,7 +218,8 @@ int charttable_set_layer_visibility(charttable *, const char *layer, int on);
 /* Called when charttable needs tile bytes it cannot fetch itself. Answer with
  * charttable_resource_respond, at any time and from any thread: the request
  * PARKS until you do, and a slow answer never becomes a permanently missing
- * tile. Answering from inside this callback is supported. */
+ * tile. Answering from inside this callback is supported. It runs on the
+ * thread of charttable_tick, _render or _render_gles. */
 typedef void (*charttable_resource_fn)(uint64_t req_id, const char *source,
                                        uint32_t z, uint32_t x, uint32_t y,
                                        void *user);
@@ -209,10 +232,12 @@ void charttable_set_resource_provider(charttable *, charttable_resource_fn cb,
 int charttable_add_source_provided(charttable *, const char *name);
 
 /* The same, saying what the source actually serves. A source that stops at
- * z12 must say so: the build zoom is clamped by the shallowest maxzoom, and
- * the default 22 makes the map ask for tiles you can only 404. */
+ * z12 must say so: above its maxzoom the map draws the tiles of maxzoom, and
+ * the default 22 makes the map ask for tiles you can only 404. When the style
+ * has a source of this name, its type, encoding and maxzoom replace the values
+ * here. A zeroed struct has maxzoom 0: pass NULL for the default. */
 typedef struct {
-    uint32_t kind;     /* 0 vector, 1 raster (PNG/JPEG bytes) */
+    uint32_t kind;     /* 0 vector, 1 raster (PNG or WebP bytes) */
     uint32_t encoding; /* 0 MVT, 1 MLT */
     uint32_t minzoom, maxzoom;
 } charttable_provided_opts;
@@ -295,9 +320,9 @@ void charttable_geo_to_screen(charttable *, double lon, double lat,
 /* Advance animation and tile loading. `dt_ms` is the host's elapsed time. */
 int charttable_tick(charttable *, double dt_ms);
 
-/* Is there a FRAME TO DRAW? Anything pending -- loading, an animation, a
- * rebuild owed -- plus a camera that has moved since the last frame reached
- * the screen. Panning or zooming inside the built coverage rebuilds nothing
+/* Is there a FRAME TO DRAW? 1 while tiles load, an animation
+ * runs, or a rebuild is due, and when the camera moved since the last frame
+ * reached the screen. Panning or zooming inside the built coverage rebuilds nothing
  * and is still damage, because the matrix changed. */
 int charttable_needs_redraw(charttable *);
 
@@ -330,7 +355,9 @@ uint32_t charttable_pending_tiles(charttable *);
  * collision: a label the renderer hides is still a hit.
  *
  * `layers` limits the query to `layer_count` layer ids; NULL means every
- * layer. Tiles that are not resident are read on the calling thread.
+ * layer. Tiles that are not resident are read on the calling thread. A tile
+ * that the host supplies is asked for instead, and a query after the answer
+ * has its hits.
  *
  * Returns the hit count (0 or more), or a negative CHARTTABLE_ERR_*.
  * *out_json is BORROWED and stays valid until the next charttable_query on
@@ -354,7 +381,9 @@ int charttable_render(charttable *);
  * on another backend or kind, other negative values on error. */
 int charttable_render_gles(charttable *, const charttable_gles_target *target);
 
-/* Render offscreen and copy RGBA8 (top-down, w*h*4) into dst. */
+/* Render offscreen and copy RGBA8 (top-down, w*h*4) into dst. w and h are the
+ * size of the surface in pixels. It draws the scene that is ready: tick until
+ * charttable_idle returns 1 first. */
 int charttable_snapshot_rgba(charttable *, uint8_t *dst, size_t len);
 
 #ifdef __cplusplus

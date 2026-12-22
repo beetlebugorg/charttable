@@ -13,8 +13,8 @@
 //!   * Every function is null-safe on the handle, so a host that closed early
 //!     gets an error code rather than a crash.
 //!
-//! The thread contract is DOCUMENTED AND ENFORCED, which is the whole point
-//! of writing it out (concerns C12 — maplibre-native's had to be discovered):
+//! The thread contract. The mutex serializes the calls. No code checks the
+//! thread of the surface, so the host must keep that rule:
 //! all of these are safe to call from any thread, serialized by the mutex,
 //! EXCEPT that `attach_surface`, `render` and `snapshot` must come from the
 //! thread that owns the surface, because that is a platform requirement, not
@@ -77,10 +77,10 @@ const max_property_json_bytes: usize = 1 << 20;
 pub const NativeKind = enum(c_int) {
     none = 0, // offscreen only (snapshot)
     metal_layer = 1, // CAMetalLayer*        (metal backend)
-    win32_hwnd = 4, // charttable_win32_window*   (vk + d3d12 backends)
-    x11_window = 5, // charttable_x11_window*     (vk backend)
+    win32_hwnd = 4, // struct { hinstance, hwnd }*   (vk + d3d12 backends)
+    x11_window = 5, // struct { display, window }*   (vk backend)
     android_window = 7, // ANativeWindow*        (vk backend)
-    wayland_surface = 8, // charttable_wayland_surface* (vk backend)
+    wayland_surface = 8, // struct { display, surface }* (vk backend)
     d3d12_panel = 10, // no handle (d3d12 backend); see charttable_d3d12_swapchain
     gles_context = 11, // charttable_gles_context* (gles backend)
 };
@@ -353,20 +353,21 @@ export fn charttable_resize(h: ?*anyopaque, w_pt: u32, h_pt: u32) callconv(.c) c
     return OK;
 }
 
-/// The physical size multiplier for symbols, text and line widths. S-52
-/// specifies symbol sizes in millimeters; the sprite is rasterized at the
-/// catalogue's own px-per-mm, so a host that wants those physical sizes on
-/// ITS display passes the ratio here. 1.0 (the default) draws sprite cells
-/// at their logical size. Uniform-only: no relayout, no re-upload.
 /// The zoom band the camera may move in. A chart library has a natural
 /// floor; below it every tile in the world is wanted and the data is a
-/// smear. Defaults to 0..24, i.e. no limit worth speaking of.
+/// smear. Defaults to 0..24.
 export fn charttable_set_zoom_range(h: ?*anyopaque, min_zoom: f64, max_zoom: f64) callconv(.c) void {
     const self = locked(h) orelse return;
     defer self.mu.unlock();
     self.m.setZoomRange(min_zoom, max_zoom);
 }
 
+/// The physical size multiplier for symbols, text and line widths. S-52
+/// specifies symbol sizes in millimeters; the sprite is rasterized at the
+/// catalogue's own px-per-mm, so a host that wants those physical sizes on
+/// ITS display passes the ratio here. 1.0 (the default) draws sprite cells
+/// at their logical size. A new value builds the scene again, because the
+/// placement of the symbols uses the drawn size.
 export fn charttable_set_size_scale(h: ?*anyopaque, scale: f32) callconv(.c) void {
     const self = locked(h) orelse return;
     defer self.mu.unlock();
@@ -556,10 +557,8 @@ fn setErr(e: anyerror) c_int {
     };
 }
 
-/// Route a style source name through the host. Every tile of that source
-/// becomes a callback, answered by charttable_resource_respond.
-/// What a host-provided source serves. A zeroed struct is what
-/// charttable_add_source_provided gives: vector MVT over z0-22.
+/// `charttable_provided_opts`: what a host-provided source serves. A NULL
+/// pointer gives the defaults below. A struct with only zeros has maxzoom 0.
 pub const ProvidedOpts = extern struct {
     kind: u32 = 0, // 0 vector, 1 raster
     encoding: u32 = 0, // 0 mvt, 1 mlt
@@ -567,6 +566,8 @@ pub const ProvidedOpts = extern struct {
     maxzoom: u32 = 22,
 };
 
+/// Route a style source name through the host. Every tile of that source
+/// becomes a callback, answered by charttable_resource_respond.
 export fn charttable_add_source_provided(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
     return charttable_add_source_provided_opts(h, name, null);
 }
@@ -590,7 +591,7 @@ export fn charttable_add_source_provided_opts(
     pr.provider.kind = if (o.kind == 1) .raster else .vector;
     pr.provider.encoding = if (o.encoding == 1) .mlt else .mvt;
     // A source that stops at z12 must SAY so: the build zoom is clamped by
-    // the shallowest maxzoom bound, and a default of 22 sends the map asking
+    // the largest maxzoom of the sources, and a default of 22 sends the map asking
     // for tiles the host has to answer 404 to, forever.
     pr.provider.minzoom = @intCast(@min(o.minzoom, 22));
     pr.provider.maxzoom = @intCast(@min(@max(o.maxzoom, o.minzoom), 22));
