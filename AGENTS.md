@@ -43,7 +43,7 @@ The lander fetches from and pushes to `origin`. When `origin` is an SSH URL that
 CHARTTABLE_LAND_REMOTE=https://github.com/beetlebugorg/charttable.git tclsh tools/land.tcl BRANCH
 ```
 
-The Metal backend builds only on macOS. The lander does not build it, and CI builds it without its tests. The D3D12 backend builds on each host with a Windows target: CI does it, and so does the lander for a change of the build or of `scripts/`. No CI job runs its tests.
+The Metal backend builds only on macOS. The lander does not build it, and CI builds it without its tests. The D3D12 backend builds on each host with a Windows target: CI does it, and so does the lander for a change of the build or of `scripts/`. No CI job runs its tests. On macOS the lander compiles the OpenGL ES backend for Linux and does not run its tests: CI runs them.
 
 ## Rules
 

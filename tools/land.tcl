@@ -112,7 +112,7 @@ namespace eval land {
         fmt     {{} {"$ZIG" fmt --check src/ build/ build.zig}}
         repo    {{} {tclsh tools/check-repo.tcl}}
         test    {{} {"$ZIG" build install test}}
-        gles    {{} {"$ZIG" build install test -Dgpu=gles}}
+        gles    {{} {if [ "$(uname)" = Darwin ]; then "$ZIG" build lib -Dgpu=gles -Dcodec-source -Dtarget=x86_64-linux-gnu --prefix .land-gles && rm -rf .land-gles; else "$ZIG" build install test -Dgpu=gles; fi}}
         shared  {{} {"$ZIG" build shared}}
         conform {{} {tclsh tools/conformance.tcl}}
         cross   {{} {for t in x86_64-linux-gnu aarch64-linux-gnu x86_64-windows-gnu aarch64-windows-gnu; do "$ZIG" build lib shared -Doptimize=fast -Dcodec-source -Dtarget=$t --prefix .land-cross/$t || exit 1; done; rm -rf .land-cross}}
