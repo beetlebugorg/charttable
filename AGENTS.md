@@ -27,8 +27,11 @@ systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 -- COMMAND
 | `zig build lib` | Builds only `libcharttable.a` for the target. |
 | `zig build shared` | Builds the shared library and the header. CI runs it. |
 | `zig build lib shared -Dtarget=TARGET -Doptimize=fast -Dcodec-source` | Builds the libraries for one target. CI builds `x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-windows-gnu`, and `aarch64-windows-gnu`. |
-| `zig build example` | Builds the macOS chart demo. It runs only on macOS. |
-| `scripts/package-release.sh` | Packs a release build of one target. The release workflow runs it. |
+| `zig build example` | Builds the macOS chart demo, `zig-out/bin/chartview` ([examples/README.md](examples/README.md)). The step exists only for a macOS target. CI runs it. |
+| `scripts/package-release.sh VERSION TARGET [DEB_ARCH]` | Packs a release build of one target into `dist/`. The release workflow runs it. |
+| `scripts/docs-check.sh` | Checks the headings of the docs, and that each function of `include/charttable.h` has one entry in `docs/reference/`. The docs workflow runs it. |
+| `tclsh tools/check-reference.tcl` | Checks the entries of `docs/reference/` against `include/charttable.h` and the Zig type `Map`: the prototypes, the parameters, and the names. The docs workflow runs it. |
+| `flight-manual build -strict OUT` | Builds the docs site ([docs/README.md](docs/README.md)). The docs workflow runs it. |
 | `tclsh tools/check-repo.tcl` | Checks the repository: no path of one machine in the code, no reference to `specs/` in a comment, and no tracked file in `specs/`. |
 | `tclsh tools/conformance.tcl` | Checks that the floor of the expression conformance score (`PASS_FLOOR`) is not lower than on origin/main. |
 | `tclsh tools/start.tcl N [-name NAME] [-dir DIR]` | Starts the work on issue N: prints the branches of the issue and its last 3 comments, and makes a worktree from the newest branch `park/N-*`, rebased on origin/main, else from origin/main. |
@@ -40,7 +43,7 @@ The lander fetches from and pushes to `origin`. When `origin` is an SSH URL that
 CHARTTABLE_LAND_REMOTE=https://github.com/beetlebugorg/charttable.git tclsh tools/land.tcl BRANCH
 ```
 
-The macOS build, the Metal backend, and the D3D12 backend build only on their platforms. The lander does not run them. CI runs the macOS build.
+The Metal backend builds only on macOS. The lander does not build it, and CI builds it without its tests. The D3D12 backend builds on each host with a Windows target: CI does it, and so does the lander for a change of the build or of `scripts/`. No CI job runs its tests.
 
 ## Rules
 

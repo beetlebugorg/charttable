@@ -1,101 +1,101 @@
 <h1 align="center">charttable</h1>
 
 <p align="center">
-  <b>🗺️ A native map renderer for the MapLibre style spec.</b><br>
-  charttable draws a MapLibre style and vector tiles on the GPU. It holds 60 fps through pan, pinch-zoom and rotation.
+  <b>A native map renderer in Zig for the MapLibre style spec.</b><br>
+  charttable draws a style and its tiles on the GPU, in a window of your app,
+  through a C API and a Zig API.
 </p>
 
 <p align="center">
-  <a href="https://github.com/beetlebugorg/charttable/actions/workflows/ci.yml">
-    <img src="https://github.com/beetlebugorg/charttable/actions/workflows/ci.yml/badge.svg" alt="CI">
-  </a>
+  <a href="https://beetlebug.org/charttable/"><b>Docs</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://beetlebug.org/charttable/reference/"><b>API reference</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/beetlebugorg/charttable/actions/workflows/ci.yml"><img src="https://github.com/beetlebugorg/charttable/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  &nbsp;·&nbsp;
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 </p>
 
 ---
 
-charttable is one Zig library behind a C ABI. It draws through Metal, Vulkan or Direct3D 12, so the same library serves macOS, iOS, Linux, Windows and Android. A build with `-Dgpu=gles` draws through OpenGL ES 3.0 instead, into a framebuffer of a context the host owns. It does no networking. Tiles come from a local pmtiles archive, or from your code through a resource callback.
+You give charttable a style JSON document of the [MapLibre Style Specification](https://maplibre.org/maplibre-style-spec/) and a place that gives tiles. It draws the map, and your app keeps its window, its events, and its network code.
 
-## Install
+> [!NOTE]
+> charttable draws a part of the style spec. The goal is the full spec. [Style spec support](docs/docs/style-support.md) lists the layers and the properties that it draws, and [Known limitations](docs/docs/limitations.md) lists the known faults.
 
-```
+![The harbor of Annapolis: land, piers, depth areas, and the lines of a channel](docs/docs/img/annapolis.png)
+
+charttable drew this picture on macOS with Metal. The tiles come from [tile57](https://beetlebug.org/tile57/) and the NOAA chart US5MD1MC, and the style is `test/assets/chart-day-style.json` of the repository. NOAA [releases its chart products with no restrictions on their use](https://nauticalcharts.noaa.gov/data/data-licensing.html). The picture is not for navigation.
+
+## Features
+
+- **Four backends.** Metal on macOS, iOS, and visionOS, D3D12 or Vulkan on Windows, and Vulkan on Linux and Android. On each target that is not from Apple, a build with `-Dgpu=gles` draws with OpenGL ES 3.0 in a context of your app.
+- **One style format.** charttable reads the style JSON as the spec defines it. It draws `background`, `fill`, `line`, `symbol`, `raster`, `hillshade`, and `color-relief` layers.
+- **Vector and raster tiles.** Vector tiles are MVT, or the subset of MLT that tile57 writes. Raster and elevation tiles are PNG or WebP.
+- **No network code.** Vector tiles come from local PMTiles archives, or your app gives each tile through a callback. Your app also gives the sprites and the glyphs.
+- **Expressions of the spec.** 575 of the 577 expression fixtures of the style spec pass (`zig build install test`, 2026-12-22, Apple M1, macOS 27.0). This score covers expressions only. It does not cover the drawing.
+- **A pan with no rebuild.** A scene covers more than the view. While the view stays in it, a pan draws the same triangles with a new matrix. A new scene builds on another thread, and the old one draws until the new one is ready.
+- **Queries.** `charttable_query` gives the features that the style draws at one point, with no window and no GPU.
+- **Diagnostics.** `charttable_style_diagnostics` lists the layers and the properties of a style that charttable does not know.
+
+## Start
+
+```sh
 brew install beetlebugorg/tap/charttable
 ```
 
-Every tag also publishes an archive per target on [Releases](https://github.com/beetlebugorg/charttable/releases). Each one holds the C header, a static library and a shared library.
+This installs the header, the static library, and the shared library on macOS and Linux. Each [release](https://github.com/beetlebugorg/charttable/releases) also has archives for macOS, Linux, and Windows, and a `.deb` for Linux. [Installation](docs/docs/installation.md) has the details. On macOS, link the shared library: the linker of Apple rejects the static library of v0.4.0 ([issue 15](https://github.com/beetlebugorg/charttable/issues/15)).
 
-| Target | Static | Shared |
-| --- | --- | --- |
-| macOS, arm64 and x86_64 | `libcharttable.a` | `libcharttable.dylib` |
-| Linux, arm64 and x86_64 | `libcharttable.a` | `libcharttable.so` |
-| Windows, arm64 and x86_64 | `charttable.lib` | `charttable.dll` |
-
-Linux also gets a Debian package. The released libraries carry their own libwebp and libpng, so nothing else has to be installed first.
-
-## Use
+This C code draws a map into a `CAMetalLayer` of your window:
 
 ```c
 #include <charttable.h>
 
-charttable *ct = charttable_open(NULL);
-charttable_set_style_json(ct, style_json, strlen(style_json));
-charttable_add_source_pmtiles(ct, "basemap", "/maps/planet.pmtiles");
-charttable_attach_surface(ct, CHARTTABLE_NATIVE_METAL_LAYER, layer, w, h);
+charttable *map = charttable_open(NULL);
+charttable_attach_surface(map, CHARTTABLE_NATIVE_METAL_LAYER, layer, w_px, h_px);
+charttable_set_pixel_density(map, density);
+charttable_resize(map, w_pt, h_pt);
+charttable_set_style_json(map, style_json, strlen(style_json));
+charttable_add_source_pmtiles(map, "basemap", "basemap.pmtiles");
 
-charttable_view v = { .lon = -76.48, .lat = 38.98, .zoom = 12 };
-charttable_set_view(ct, &v);
+charttable_view view = {.lon = -76.48, .lat = 38.98, .zoom = 12};
+charttable_set_view(map, &view);
 
-/* once per frame */
-charttable_tick(ct, dt_ms);
-if (charttable_needs_redraw(ct)) charttable_render(ct);
+/* for each frame */
+charttable_tick(map, dt_ms);
+if (charttable_needs_redraw(map)) charttable_render(map);
 ```
 
-A host with its own OpenGL ES context, such as a Qt Quick `QQuickFramebufferObject`, attaches that context and draws into its framebuffer. charttable loads the GL functions through the host's loader, so the library links no GL library. It creates no window and no EGL surface, and it never swaps buffers. Each call restores the GL state it changed.
+`basemap` is the name of a vector source in the style. The code leaves out the check of each status.
 
-```c
-static void *get_proc(const char *name, void *user) {
-    return (void *)eglGetProcAddress(name);
-}
+- [Getting started](docs/docs/getting-started.md) has a full first program.
+- [Draw in a window of your app](docs/docs/guides/embed.md) covers each platform.
+- [Draw in an OpenGL ES context](docs/docs/guides/gles-host.md) covers a host that has a context of its own.
+- [Use the Zig API](docs/docs/zig-api.md) covers the Zig module.
+- [The reference](https://beetlebug.org/charttable/reference/) has an entry for each C function.
 
-charttable_gles_context gl = { .get_proc_address = get_proc };
-charttable_attach_surface(ct, CHARTTABLE_NATIVE_GLES_CONTEXT, &gl, w_px, h_px);
+The docs describe `main`, and a release can be older. For example, v0.4.0 does not have `charttable_query`.
 
-/* each frame, with the context current */
-charttable_gles_target t = { .framebuffer = fbo, .width = w_px, .height = h_px };
-charttable_render_gles(ct, &t);
+## Build from source
+
+The build needs Zig 0.17.0 or later. CI uses 0.17.1.
+
+```sh
+zig build
+zig build shared
+zig build install test
 ```
 
-The API is one opaque handle and about forty functions. A mutex inside the handle serializes them, so every call is safe from any thread. The three functions that touch the surface must be called from the thread that owns it, because the platform requires that.
+The first command builds the static library and the header into `zig-out/`. The second builds the shared library. The third runs the tests. The first build downloads the sources of libwebp, libpng, and zlib, at the versions of `build.zig.zon`. On Linux, the tests link the Vulkan loader. The package `libvulkan-dev` of Ubuntu has it.
 
-## What it renders
+[Installation](docs/docs/installation.md) lists the build options.
 
-The target is the whole [MapLibre Style Specification](https://maplibre.org/maplibre-style-spec/). What MapLibre draws from a style, charttable should draw from the same style. There is no charttable dialect and no porting step. The official conformance fixtures are vendored and run as the oracle, so the coverage is measured. 575 of the 577 expression fixtures pass today.
+## AI-first development
 
-charttable now draws `background`, `fill`, `line`, `symbol`, `raster`, `hillshade` and `color-relief` layers, from `vector`, `raster` and `raster-dem` sources. `circle`, `geojson` and `fill-extrusion` are next.
+This project is built with AI assistance. You can use AI tools for your work. The most useful contribution is a clear set of requirements or the smallest style that shows a fault. Read the [contributing guide](docs/docs/contributing.md), and [ISSUES.md](ISSUES.md) before you open an issue.
 
-A layer or property charttable does not support yet is skipped, and the reason goes into `charttable_style_diagnostics()`. Read that after you load a style.
+[DESIGN.md](DESIGN.md) has the design, and [src/README.md](src/README.md) is the way into the code.
 
-## Why it is fast
+## License
 
-- **A tile is turned into triangles once.** After that, a pan, zoom or rotation draws the same geometry with a new matrix. A map sitting still uses no CPU.
-- **Restyling touches the paint stream only.** Geometry and evaluated paint sit in separate vertex streams. Changing a color, an opacity or a whole palette re-uploads the paint and leaves the geometry alone, so a day-to-night switch lands in one frame.
-- **Features appear at the zoom the style names.** Each vertex carries the zoom range it is visible in, so a feature fades in at 12.4 if the style says 12.4, not at 13.
-- **One scene, four backends.** Metal, Vulkan, D3D12 and OpenGL ES draw from the same prepared scene, so a fix in the renderer reaches all of them.
-
-## Build
-
-Zig 0.17.1.
-
-```
-zig build test      # run the suite
-zig build lib       # libcharttable.a and the header, into zig-out
-zig build shared    # the shared library, beside it
-```
-
-Add `-Dcodec-source` to compile libwebp and libpng in rather than link the platform copies. A cross build needs it. `-Dgpu=vk` picks the Vulkan backend on Windows, where D3D12 is the default. `-Dgpu=gles` picks the OpenGL ES 3.0 backend on any target off Apple. Its tests draw with a headless context from libEGL, and skip when libEGL is absent. `-Dversion` sets what `charttable_version()` reports and what the shared library stamps into its soname. A release passes the tag, and a source build reports `0.0.0-dev`.
-
-## Status
-
-charttable is early. The engine draws, and the spec coverage above is the current work. See DESIGN.md for the architecture, the conformance tiers and the milestone plan.
-
-> [!NOTE]
-> Extracted from the [Lookout Marine](https://github.com/beetlebugorg/lookout-core) rendering engine and generalized. Where Lookout renders one hard-wired nautical portrayal, charttable renders whatever the style says. It is a **clean-room** implementation of the published spec. See THIRD-PARTY-NOTICES.md for provenance.
+The code of charttable is [MIT](LICENSE), © Jeremy Collins. It is an implementation of the published spec, written without the source of MapLibre. Parts of it come from two projects of the same author, [lookout-core](https://github.com/beetlebugorg/lookout-core) and [tile57](https://github.com/beetlebugorg/tile57). The triangulation is a port of earcut (ISC). A default build contains libwebp, libpng, and zlib. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has the licenses and the sources.

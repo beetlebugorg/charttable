@@ -1,400 +1,129 @@
-# charttable — design
+# Design
 
-**A native map renderer that implements the MapLibre style spec.** One Zig
-library with a C ABI. Style JSON + vector tiles in; 60 fps Metal / Vulkan /
-D3D12 / SDL frames out. Extracted from the lookout-core engine and
-generalized: where lookout renders one hard-wired portrayal, charttable
-renders whatever the style says.
+charttable is a map renderer in Zig that implements the published [MapLibre Style Specification](https://maplibre.org/maplibre-style-spec/). It is one library with a C API and a Zig API. A host gives it a style and tiles, and it draws frames with a GPU.
 
-> Clean room. charttable implements the *published* MapLibre Style
-> Specification (https://maplibre.org/maplibre-style-spec/). Its code comes
-> from lookout-core and tile57 (same author) or is written new. No MapLibre
-> source is consulted. See THIRD-PARTY-NOTICES.md for the one disclosed
-> pre-policy exception and the standing rule.
+This page has the rules of the design, the reasons for them, and the plans. When it differs from the code, the code is correct. [Architecture](docs/docs/architecture.md) explains the parts for a user of the library, and [src/README.md](src/README.md) gives the files.
 
-## Where it sits
+## The rules
 
-```
-tile57                      charttable                    shells
-S-57/S-101 charts   ──►     style JSON + tiles    ──►     SwiftUI / GTK4 /
-→ PMTiles (MVT/MLT)         + sprites + glyphs            WinUI3 / Compose
-→ MapLibre style            → camera, layout,             (lookout keeps its
-→ sprites, glyphs           tessellation, GPU             own C ABI, backed
-                            → pixels                      by charttable)
-```
+- **The published spec is the format.** charttable reads the style JSON as the spec defines it, and has no format of its own. The goal is the full spec.
+- **No knowledge of one kind of map.** The style gives the look. Before you add a function or an option, ask if it is useful for a map of OpenStreetMap tiles.
+- **One handle with one lock.** Each C function that has a handle takes the lock of the handle. A callback of the host runs with the lock released.
+- **Borrowed results.** A pointer that the library returns is valid until the next call of the same function. The host frees no memory of the library. The library copies input bytes before the call returns.
+- **No network, no clock, no disk cache.** The host gives the time to `charttable_tick`, and the bytes of each tile that is not in a local PMTiles archive. The host also owns the storage of downloads. The library reads a clock only to measure its own steps, and no result depends on it.
+- **No user interface.** The library has no controls and no gestures. The host turns its events into calls of the camera.
+- **Clean room.** The code comes from the published pages of the spec, its test fixtures, and other projects of the same author. Nobody reads the source of MapLibre for it. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) records the sources, and one exception.
 
-tile57's emitted style is the first style charttable must render perfectly,
-but nothing in charttable may know it is drawing a nautical chart. The test
-for every API decision: would it make sense rendering OpenStreetMap tiles?
+[WRITING.md](WRITING.md#names) defines the names of the project: map, style, layer, source, tile, scene, build, backend, and surface.
 
-## What the surveys established
+## From a style to a frame
 
-- lookout-core's `src/` is a **scene consumer**: camera, four GPU backends,
-  atlases, raster underlay, overlay — ~14k lines of generic engine. All
-  tessellation lives in tile57 behind `tile57_chart_gpu_scene`.
-- charttable therefore = the extracted back half **plus a net-new front
-  half**: style parser, expression engine, tile sources, tessellators
-  (fill/line/symbol/text + collision), and the batcher (today inside tile57).
-- The `feat/maplibre` branch (MapLibre Native behind lookout's ABI) left a
-  measured record of what a style renderer must not get wrong; its lessons
-  are folded in below as performance invariants.
-- The geometric kernels charttable needs already exist in-house: tile57 owns
-  triangulation, line stroking, dash geometry, label layout, SDF glyph and
-  sprite baking; lookout's `overlay.zig` owns a second stroke/dash/canvas
-  tessellator. Port, don't rewrite.
+1. `style/style.zig` parses the style JSON. Each property value is a constant or an expression. A fault in one part gives a diagnostic, and the rest of the style still draws.
+2. The map chooses the tiles of the view for each source (`map_object.zig`).
+3. Workers read and decode the tiles (`source/cache.zig`).
+4. A build turns the tiles and the style into a scene (`map.zig`, `layout/`).
+5. The backend copies the scene into GPU buffers, and draws it for each frame with a new uniform block (`gpu/`).
 
-## Module map
+Steps 2 to 4 run only when the scene does not fit the view, when a tile arrives, or when the host changes something. A frame of a pan is step 5 alone.
 
-```
-charttable/
-  build.zig, build.zig.zon        Zig 0.17.1
-  include/charttable.h            the C ABI (see sketch below)
-  shaders/                        chart/pattern/sprite/sdf per backend,
-                                  ported from tile57 + lookout src/shaders
-  src/
-    root.zig                      public Zig surface + test collector
-    capi.zig                      C ABI over map.zig
-    map.zig                       orchestrator: style+sources+camera+frame
-    camera.zig                    from lookout, near-verbatim
-    style/
-      style.zig                   style JSON → typed Style (root, sources,
-                                  layers, sprite, glyphs, metadata)
-      properties.zig              per-layer-type paint/layout tables, from
-                                  the published spec (defaults, types,
-                                  data-driven allowed?, transitionable?)
-      expr.zig                    expression parse + typecheck + const fold
-      eval.zig                    evaluator (zoom, feature, feature-state)
-      filter.zig                  filter application (expression syntax
-                                  first; legacy operators tier 2)
-      color.zig                   CSS colors: named/#hex/rgb[a]/hsl[a]
-    source/
-      coord.zig                   tile ids, xyz↔mercator, wrap
-      mvt.zig                     MVT decode          (port: tile57)
-      mlt.zig                     MLT v1 decode       (port: tile57)
-      pmtiles.zig                 PMTiles reader      (port: tile57)
-      geojson.zig                 tier 2
-      cache.zig                   tile LRU + worker pool (model: raster.zig)
-    layout/
-      fill.zig                    polygon triangulation   (port: tile57)
-      line.zig                    joins/caps/dash stroking (port: tile57 +
-                                  overlay.zig dash geometry)
-      symbol.zig                  icon/text placement, per-tile layout
-      collide.zig                 global placement/collision pass
-      glyphs.zig                  glyph PBF decode (fields 5/6 zigzag
-                                  sint32!) + SDF atlas
-      sprite.zig                  sprite index/sheet + runtime images +
-                                  missing-image hook
-    scene/
-      types.zig                   Vertex/Quad/Range/Draw/Uniforms — ours,
-                                  informed by the battle-tested tile57
-                                  layouts (anchor+offset split, map_align)
-      batch.zig                   range merge → draw list (reimplement)
-    gpu/
-      gpu.zig                     comptime backend selector (from lookout)
-      gpu_metal.zig + metal_shim.m/.h
-      gpu_vk.zig    + c_vk.zig
-      gpu_d3d12.zig + c_d3d12.zig
-      gpu_gles.zig                OpenGL ES 3.0 (-Dgpu=gles): the host's
-                                  context and framebuffer, GL loaded by name
-      gpu_sdl.zig   + c_sdl.zig
-    raster.zig                    raster sources/layers (rework of
-                                  lookout raster.zig — spec "raster" type)
-    util/ png.zig, lock.zig, clock.zig   (from lookout, verbatim)
-```
+## The scene
 
-Left behind in lookout: plugin host, library.zig (S-57 exchange sets),
-pick.zig (S-52 pick ranking), mariner state, own-ship/follow, markers,
-overlay (returns later via a geojson source + spec layers).
+`src/scene/types.zig` is the contract between the build and the backends.
 
-## The scene model
+### Coordinates
 
-**Per-tile buckets, tile-local coordinates, global symbol placement.**
+The world is web mercator in a square from 0 to 1. A 32-bit float is too coarse for such a coordinate at a high zoom. So a scene has an origin near the view, and each vertex is relative to it. The camera is never in the vertices: one matrix for each frame has it.
 
-lookout builds one whole-view scene and rebuilds when the camera leaves a
-25%-overscan coverage box. That is the right shape when one producer owns the
-whole view, but a style-spec renderer consumes tiles that arrive
-independently, so the unit of tessellation is the tile:
+Each vertex has a position in the world and an offset in pixels. The shader adds the offset after the projection. A line keeps its width and an icon keeps its size while the map zooms. The flag `map_align` marks an offset that turns with the map.
 
-- **Layout** runs per (tile × style-layer) on worker threads: decode →
-  filter → evaluate data-driven properties → tessellate into *buckets*.
-  A bucket's vertices are **tile-local f32** (origin at tile corner), so a
-  cached bucket is reusable at any camera (lookout's origin-relative rule:
-  absolute world f32 quantizes visibly at depth; `overlay.zig` proved the
-  fix). At CONCATENATION the buckets are rebased onto one scene origin, and
-  the scene draws with one matrix, one draw per (tile × layer). The host
-  therefore picks the world copy at the antimeridian, per tile and per scene,
-  because a per-vertex choice splits a primitive lying across the seam
-  (`Camera.placeTileX`). A tile's own bounds also travel with its geometry,
-  because a merged scene has no per-tile draw state to clip against
-  (`scene.CLIP_NONE`).
-- **Fills and lines** draw straight from resident buckets — pan/zoom/rotate
-  never re-tessellates; a zoom change is a matrix change until the tile set
-  itself changes (then new tiles lay out async while old ones keep drawing —
-  never block a frame on layout).
-- **Symbols** lay out per tile (glyph runs, anchors, geometry) but *place*
-  globally: a collision pass over resident tiles picks winners at the
-  current zoom/rotation, throttled and off the render thread. Fractional
-  zoom throughout.
-- **Two vertex streams per bucket.** Stream A: geometry (position, extrude
-  normal, tex coords). Stream B: evaluated paint (color, width, opacity,
-  halo…). A paint-only change (palette flip, setPaintProperty) re-evaluates
-  and re-uploads stream B without touching geometry — the "day/night for the
-  price of a buffer refill" answer. Zoom-interpolated data-driven paint
-  bakes (value@zmin, value@zmax) pairs and mixes in the shader with a per-
-  frame `t` uniform; non-data-driven paint is a plain uniform.
-- **Kept from lookout verbatim**: the anchor+screen-offset vertex split and
-  `map_align` flag (offsets stated in map frame rotate with the view — what
-  makes rotation free); per-range paint keys; the two-phase opaque-first
-  depth pass; the 128-byte uniform block discipline; honest damage tracking
-  (`needs_redraw`), no timers, idle means idle.
+### Buckets
 
-Draw order is style order: layer index → bucket sort keys within a layer
-(`*-sort-key`), with the opaque-fill front-to-back pre-pass preserved as a
-pure optimization (it must never change the image).
+A build makes the fills and the lines of one tile as a *bucket*, relative to the corner of the tile. The map keeps the bucket for the next scene. A pan that needs two new tiles builds two buckets, and joins them with the buckets that it has. A bucket is valid for one state of the style and one build zoom.
 
-## Style-spec conformance tiers
+Symbols and raster tiles are not in the buckets. A label can collide with a label of another tile, so each build places all the symbols of the scene again. A raster tile borrows its pixels from the tile cache.
 
-**The end state is 100% of the published spec**, proven against the
-official conformance suite: the maplibre-style-spec repository's
-integration-test fixtures are vendored under `test/spec/` (test data, with
-license — see THIRD-PARTY-NOTICES.md) and run as the oracle. A harness
-walks every fixture, compares outputs (values within numeric tolerance,
-error-for-error without matching message text, compile-time
-feature/zoom-constancy flags against expr.Deps), and emits a conformance
-scoreboard; unimplemented features live on an explicit shrinking skip
-list, never silently. Render-level fixtures join once the raster path
-exists (perceptual diff, like the tile57 PNG parity gate).
+A vector tile also has geometry past its edge. The geometry stays, because the joins of the lines need it. The fragment shader removes what is outside the tile, so a translucent fill does not draw two times at an edge.
 
-Tiers below are the *order of work*, not the scope. Tier 1 is what
-tile57's emitted styles exercise, plus the spec core no generic style
-survives without. Tiers are cumulative; each ships behind tests before
-the next starts.
+### Two streams
 
-**Tier 1 — root**: `version: 8`, `name`, `sources`, `layers`, `sprite`
-(string form), `glyphs` template, `metadata` (opaque passthrough).
-**Sources**: `vector` with `tiles` templates or `pmtiles://` file URLs
-(charttable never does networking: `file://` and pmtiles built in,
-everything else through the host resource provider), `minzoom`/`maxzoom`,
-XYZ scheme, overzoom past maxzoom, plus the `encoding: "mlt"` extension
-tile57 emits. **Layers**: `background`, `fill`, `line`, `symbol`, `raster`
-— with the paint/layout properties the spec defines for them (fill: color/
-opacity/antialias/pattern/sort-key; line: color/width/opacity/dasharray/
-cap/join/sort-key; symbol: the icon-*/text-*/symbol-* set tile57 uses plus
-placement/anchor/offset/overlap/optional/max-angle/spacing/rotation-
-alignment/visibility; raster: opacity). `minzoom`/`maxzoom`/`filter`/
-`visibility` on every layer.
-**Expressions**: the full operator set tile57 emits (`get coalesce zoom
-match literal case has all any ! == != < <= > >= in concat let var at
-slice index-of to-color to-rgba rgba to-number to-string + - * / round
-floor`) **plus** `interpolate` (linear/exponential) and `step`, because no
-generic style omits them. Spec semantics throughout: typed evaluation,
-`get` of an absent property is null, an evaluation error falls back to the
-property default (tile57's styles contain dead branches that *depend* on
-graceful null handling — a strict-error evaluator blanks the whole
-point_symbols layer).
-**Sprites**: index + sheet, 1x/@2x, non-SDF; runtime images via
-`add_image`; **missing-image callback** (mandatory — tile57 soundings and
-contour labels only exist through it). **Glyphs**: fontnik SDF PBF ranges;
-fields 5/6 are zigzag sint32.
+The geometry and the colors of a vertex are in two buffers. A change of a color or an opacity that is the same for the whole fill or line layer writes only the color buffer. Each other change builds the scene again: a width, a value that comes from the feature, a color of another type of layer, a layout property, a filter, and the visibility.
 
-**Tier 2**: `circle` layers; `geojson` sources (feeds lookout's overlay/
-markers/AIS story); legacy filter syntax; `feature-state`; `format`/
-`image` expressions; `line-pattern`/`fill-extrusion?`; sprite JSON object
-form; `raster` sources over HTTP via provider; style `transition`s;
-`queryRenderedFeatures`.
+> [!WARNING]
+> The code has two faults here. A color that was set in this way is not in the buckets, so the old color comes back when a later build uses them. And `charttable_set_paint_property` treats each property of such a layer as a color, so a new `line-width` has no effect until the next change that builds the buckets again. `charttable_set_layout_property` accepts a paint property too, and always builds again.
 
-**Tier 3**: `raster-dem` + `hillshade`, `heatmap`, `terrain`, `sky`,
-`projection`/globe, video/image sources.
+A color that depends on the zoom and on the feature has two values for each vertex, for the integer zoom below and above. The shader mixes them. The width of a line that depends on the zoom has a slope in the vertex.
 
-Out of scope at any tier: networking inside the library, disk caches
-(hosts own persistence; the ambient-cache lesson), UI chrome.
+### The order
 
-## Expression engine
+The order of the drawing is the order of the layers, then the sort key of the layer, then the order in the tile. Each range of the scene has the index of its layer as its key. `scene/batch.zig` merges ranges into draw calls and never changes the order. The Metal backend draws the opaque fills first, from front to back, with a depth test. The picture must be the same without that step.
 
-Parse once per style into a typed tree; evaluate per feature at layout.
-The maplibre-branch profile (C32: ~730/1395 worker samples in expression
-evaluation; 85 layers × every `lines` feature) dictates the design:
+## When a build runs
 
-1. **Constant-fold at parse.** A `match` on palette tokens with literal
-   arms folds to a token→RGBA table; `["/",["get","scale"],CONST]` folds
-   its divisor; expressions with no `get`/`zoom`/`var` reduce to values.
-2. **Index layers by source-layer.** A tile's features touch only the
-   style layers whose `source-layer` matches — never the full layer list.
-3. **Split filter by zoom dependence.** The zoom-only conjuncts of a
-   filter (`vz`/`oz` gates) evaluate per frame against fractional zoom on
-   the *resident* bucket (a per-feature zoom threshold baked at layout →
-   compare in shader or a cheap CPU mask), so SCAMIN-style gates never
-   re-run layout and never snap to integer zooms. Feature-only conjuncts
-   run once at layout.
-4. **Interned property keys.** Feature attribute lookup by pre-resolved
-   index into the tile's key table, not string hashing per evaluation.
-5. **Evaluation errors are values.** Fall back to the property default,
-   count them, expose a diagnostics channel — never throw mid-tile.
+- A scene covers 1.25 times the view in each direction. A pan inside it needs no build.
+- The build zoom has steps of 0.25, and its limit is the highest `maxzoom` of the sources. A filter, a `minzoom`, a `maxzoom`, and the expressions of a layout see the build zoom. So a layer appears at the nearest step, and a layer with a `minzoom` above that limit never draws.
+- During a zoom gesture, a build runs only after a drift of one full zoom level, or when a value for an integer zoom is out of range. The scene still draws between these builds, because a zoom is a new matrix.
+- A build runs on its own thread. Without a thread, it runs on the thread of the caller.
+- With a scene on the screen, a new build waits until each of its tiles has an answer. After 45 updates it starts when half of them have one. An empty tile and a failed tile are answers.
+- A new level of a raster source fades in during 15 updates.
 
-## Style compilation
+The Zig API can also copy a finished scene into GPU buffers on the build thread (`Map.setStagingGpu`). The C API does not use it, so its copy runs in `charttable_render`.
 
-The style never reaches the render loop as an expression tree. It compiles
-in stages, each stage hoisting work out of the hotter loop below it:
+"Idle" has an exact meaning: each tile of the view has an answer, the scene fits the view, and nothing moves. A map that is idle and drawn asks for no frame. The tile workers have no wake signal. Each one looks at its queue again after a sleep of at most 32 ms.
 
-1. **Parse time — fold.** Constant subtrees collapse to literals
-   (implemented in style/expr.zig). A palette `match` with literal arms and
-   a feature-driven input keeps its shape but every arm is a value.
-2. **Layer programs.** Per (layer × property), classify: *constant* →
-   pipeline state or uniform, set once; *zoom-only* → evaluated per frame
-   into a per-layer uniform (a scalar curve walk, nothing per feature);
-   *data-driven* → compiled to a flat bytecode program over **interned
-   property slots** (the tile layer's key table is resolved once per tile,
-   then the program never hashes a string or chases a tree pointer);
-   *zoom × data* → the program runs at layout against the tile's two
-   covering zoom stops and bakes a (v0, v1) pair per vertex; the shader
-   mixes by the frame's `zoom_t` uniform.
-3. **LUT compilation — the palette fast path.** A data-driven color whose
-   program reduces to "small discrete input → color" (a `match`/`case` over
-   ≤256 values — exactly tile57's `color_token` shape) compiles further:
-   the vertex carries the input's palette INDEX and the color table becomes
-   a uniform LUT. A scheme flip or `setPaintProperty` on such a layer
-   rewrites a ≤4 KB LUT — no re-layout, no buffer refill, not even a paint-
-   stream upload. This is how day/night gets cheaper than lookout's own
-   engine (which re-tessellates on scheme change today).
-4. **Zoom gates are already shader-side.** Per-feature zoom windows bake
-   into vertices (zmin/zmax) and compare against a uniform — a zoom ease
-   re-evaluates nothing.
-5. **Tier 3 — expression → shader codegen.** For expression shapes that
-   survive per-fragment/per-vertex evaluation profitably, emit shader
-   source at style load: MSL first (the Metal backend already compiles
-   source at runtime; a generated function slots into the same pipeline
-   set), SPIR-V emitter later for Vulkan. This is an optimization tier on
-   top of the layer programs, never a correctness requirement — every
-   compiled form must produce pixels identical to the interpreter, and the
-   interpreter stays as the reference oracle in tests.
+## Expressions
 
-## C ABI sketch (`include/charttable.h`)
+An expression is parsed one time into a typed tree (`style/expr.zig`). The parser folds each part that depends on neither the zoom nor the feature into a value, and rejects an expression with a wrong type.
 
-House rules from lookout.h: opaque handle, every entry point under one
-mutex, borrowed pointers valid until the next call of their kind, SI units,
-logical points in, `charttable_` prefix, no wall-clock reads (host passes
-time).
+There are two ways to run it:
 
-```c
-typedef struct charttable charttable;
-typedef struct { double lon, lat, zoom, bearing_deg; } charttable_view;
-/* zoom: MapLibre convention (512px world tile) — lookout converts at its edge */
+- `style/eval.zig` walks the tree. It defines the correct result.
+- `style/compile.zig` makes bytecode for the filter, the color, the opacity, and the width of a fill or a line. It finds each property key one time for each tile layer, and then reads by index. An expression that it cannot compile uses the tree.
 
-/* lifecycle */
-charttable *charttable_open(const charttable_options *opts);
-int  charttable_attach_surface(charttable*, charttable_native_kind, void *handle,
-                               uint32_t w_px, uint32_t h_px);
-void charttable_detach_surface(charttable*);
-int  charttable_resize(charttable*, uint32_t w_pt, uint32_t h_pt);
-void charttable_set_pixel_density(charttable*, float);
-void charttable_close(charttable*);
+The two must give the same value. The conformance test runs both on each fixture and fails on a difference.
 
-/* style */
-int  charttable_set_style_json(charttable*, const char *json, size_t len);
-const char *charttable_style_diagnostics(charttable*, size_t *out_len);
-int  charttable_set_paint_property (charttable*, const char *layer,
-                                    const char *prop, const char *json_value);
-int  charttable_set_layout_property(charttable*, const char *layer,
-                                    const char *prop, const char *json_value);
-int  charttable_set_filter(charttable*, const char *layer, const char *json);
-int  charttable_set_layer_visibility(charttable*, const char *layer, int on);
+An expression that fails for a feature gives the default of the property, and never stops the build. The color of a fill or a line is different: when it fails or gives null, the feature does not draw.
 
-/* resources: host supplies bytes for anything that is not a local file.
-   kinds: tile, sprite_json, sprite_image, glyphs, style, image */
-void charttable_set_resource_provider(charttable*,
-        const charttable_resource_provider *cb, void *user);
-void charttable_resource_respond(charttable*, uint64_t req_id,
-        const uint8_t *bytes, size_t len, int status);
+## Tiles
 
-/* images (sprite additions + missing-image answers) */
-int  charttable_add_image(charttable*, const char *name, const uint8_t *rgba,
-        uint32_t w, uint32_t h, float pixel_ratio, int sdf);
-void charttable_remove_image(charttable*, const char *name);
-/* missing-image: callback on provider vtable; host answers via add_image */
+- A tile that the source cannot give yet is not an empty tile. The cache forgets the request, and the next update asks again. An empty or failed answer stays in the cache.
+- The library never opens the `url` or the `tiles` of a source. The host binds each source by its name.
+- An archive is memory-mapped. More than one archive can serve one source.
+- The decoders treat each tile as hostile input. A wrong tile gives an error and never a crash.
+- MLT is a subset: the encodings that tile57 writes.
 
-/* camera + input (logical points) */
-void charttable_set_view(charttable*, const charttable_view*);
-void charttable_get_view(charttable*, charttable_view*);
-void charttable_pan(charttable*, float dx_pt, float dy_pt);
-void charttable_zoom_at(charttable*, double dzoom, float x_pt, float y_pt);
-void charttable_rotate_drag(charttable*, float x0, float y0, float x1, float y1);
-void charttable_fling(charttable*, double vx, double vy);
-void charttable_screen_to_geo(charttable*, float x_pt, float y_pt,
-                              double *lon, double *lat);
-void charttable_geo_to_screen(charttable*, double lon, double lat,
-                              float *x_pt, float *y_pt);
+## Symbols
 
-/* frame loop */
-int  charttable_render(charttable*);          /* draws if dirty; returns drew? */
-int  charttable_needs_redraw(charttable*);    /* animation/layout pending */
-int  charttable_idle(charttable*);            /* honest: tiles+placement settled */
-int  charttable_snapshot_rgba(charttable*, uint8_t *dst, size_t len);
-```
+- An icon comes from the sprite, or from an image that the host adds. A name that is in neither goes to the host one time through a callback, when the map has a sprite or an image.
+- There is one glyph atlas for the whole map, so a map has one font.
+- Collision uses a grid of boxes at the build zoom. A placed label also has the zoom at which it touches its nearest neighbor. The shader hides it below that zoom, until the next build.
 
-Deliberate differences from the maplibre-native experience, each traceable
-to a concern: thread contract documented and enforced by us, not
-discovered (C12); scale factor changeable after open; set_filter replaces
-the whole filter *and the docs say so loudly* (C13); zoom is spec-
-convention with exactly one conversion at lookout's edge (C14); tile
-requests park until their source is ready — an unanswerable request is
-never cached as empty (C33); `idle()` means placed, not "style loaded"
-(C12); no ambient cache (C28).
+## Backends
 
-## What ports from where
+`gpu/gpu.zig` chooses the backend at compile time from the target and `-Dgpu`. Each backend has a type `Gpu` with the same functions for the scene, and draws the same scene. The shaders of each backend state the same contract as `shaders/metal.metal`.
 
-| charttable target | source | motion |
-|---|---|---|
-| camera.zig, util/{png,lock,clock}.zig, gpu.zig, c_*.zig | lookout src/ | verbatim |
-| gpu_{metal,vk,d3d12,sdl}.zig + shims | lookout src/ | rename tile57_gpu_* → scene/types.zig; unify Metal-indexed vs Vulkan/SDL-deindexed; one pipeline enum |
-| shaders (chart/pattern/sprite/sdf + overlay) | tile57 shaders/ + lookout src/shaders | carry; regenerate .spv by hand as documented |
-| scene/types.zig | new, informed by tile57.h:844-1079 layouts | ours to own |
-| scene/batch.zig | reimplement (today tile57_gpu_batch) | ~small |
-| source/{mvt,mlt,pmtiles}.zig | tile57 src/tiles/ | port, strip chart-isms |
-| source/cache.zig | model on lookout raster.zig LRU/worker pool | rework |
-| layout/{fill,line}.zig | tile57 tessellators + overlay.zig dash/stroke | port the geometry, drop the portrayal |
-| layout/{symbol,collide,glyphs,sprite}.zig | tile57 sprite/glyph code + new placement | port + new |
-| raster.zig | lookout raster.zig | rework reader behind source API |
-| style/*, map.zig, capi.zig | new | spec-driven |
+- The library links no Vulkan loader: the program that uses it does. It loads the DLLs of D3D12 and the functions of OpenGL ES by name.
+- Metal, D3D12, and OpenGL ES compile their shaders at run time. Vulkan has SPIR-V files in git.
+- The OpenGL ES backend draws into a framebuffer of the host, and restores the GL state that it changes.
 
-## Milestones
+## Tests
 
-- **M0 scaffold** — repo builds; util+camera ported with their tests;
-  `zig build test` green.
-- **M1 style core** — parse + expressions + filters; expression test
-  corpus written from the spec pages; tile57's emitted style parses with
-  zero diagnostics.
-- **M2 tiles** — pmtiles + MVT (then MLT) decode; source cache; tile
-  pipeline visible in a debug dump.
-- **M3 first light** — background/fill/line end-to-end: render
-  US5MD1MC.pmtiles + tile57 style to PNG headless; compare against
-  `tile57_chart_png` reference output. *The parity check the maplibre
-  branch skipped, first.*
-- **M4 symbols** — sprite + glyphs + placement/collision + missing-image
-  hook; soundings and labels correct at fractional zooms.
-- **M5 live style** — paint-stream refills, visibility diffs, palette
-  flip timing target: no re-tessellation, one frame.
-- **M6 integration** — lookout backend swap behind lookout.h; day-run bar
-  passes on charttable; Metal first, then Vulkan/SDL, D3D12 last.
+`zig build install test` is the gate. The expression fixtures of the style spec are in `test/spec/`, and `PASS_FLOOR` in `src/style/conformance_test.zig` is the lowest score that passes. It only goes up. There is no test that compares a full map with a reference picture. [test/README.md](test/README.md) has the details.
 
-## Performance invariants (the concerns.md inheritance)
+## Plans
 
-- Idle means idle: no repaint without damage, placement settles and stops.
-- Paint changes never re-layout; layout changes re-layout only the tiles
-  whose buckets they touch.
-- Filters evaluate at fractional zoom; zoom-gates live in the resident
-  scene, not in re-layout.
-- A frame never allocates on the render thread; staging happens on
-  workers; the render thread swaps pointers (lookout's async_stage rule).
-- Never trust "loaded" — completeness is measured (tiles resident and
-  placed), not asserted.
-- Diagnostics are library options, not getenv reads.
+None of these draws on a map or runs in a build today. The list gives the direction and no dates.
 
-## Open questions (running list)
+**The spec**, in this order:
 
-1. MLT decode scope — tile57's encoder subset first, or full MLT v1?
-2. Collision data structure — grid (lookout has one in tile57's declutter)
-   vs. something new; measure before choosing.
-3. `charttable_options`: backend choice, MSAA, colorspace — finalize when
-   the backends port.
-4. Does lookout's overlay become a charttable geojson source in M6, or
-   stay lookout-side until Tier 2? (Leaning: stay, then migrate.)
+1. `circle` layers, `geojson` sources, filters in the legacy syntax, `feature-state`, the `format` and `image` expressions, `line-pattern`, and transitions.
+2. `fill-extrusion`, `heatmap`, terrain, `sky`, projections and the globe, and `image` and `video` sources.
+
+**The tests**: compare rendered maps with reference pictures.
+
+**The speed**:
+
+- Look up the layers of the style by source layer. A build goes through each layer for each tile today.
+- Keep the zoom part of a filter in the vertices. The vertices have a lowest and a highest zoom for this, and only the labels use them.
+- Keep the colors of a `match` or a `case` with few values in a table. A new palette then writes the table, with no new build.
+- Make shader code from an expression, where it is faster than the bytecode. The tree stays the correct result.
+- Keep the texture of a raster tile between two scenes. Each new scene uploads its raster tiles again today.
