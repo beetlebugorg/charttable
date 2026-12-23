@@ -33,7 +33,7 @@ pub const Status = enum {
     ok,
     /// The host genuinely has no tile there — cacheable, unlike a delay.
     empty,
-    /// The host tried and failed. Cacheable: retrying a broken tile every
+    /// The host tried and failed. Cached for a time: asking for it every
     /// frame is a busy loop, not resilience.
     failed,
 };

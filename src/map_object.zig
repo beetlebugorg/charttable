@@ -1175,9 +1175,12 @@ pub const Map = struct {
         self.updates_since_input = 0;
     }
 
-    /// Advance animation by `dt` seconds.
+    /// Advance the animation, and the wait of the failed tiles, by `dt`
+    /// seconds.
     pub fn advance(self: *Map, dt: f64) void {
-        if (dt > 0) self.cam.tick(dt);
+        if (!(dt > 0)) return;
+        self.cam.tick(dt);
+        self.cache.advance(dt);
     }
 
     /// True while the host is still working the camera: an easing animation,

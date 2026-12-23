@@ -19,6 +19,12 @@
 //! that and the missing tiles stayed missing for the session. Here the slot
 //! is dropped instead, so the next frame asks again.
 //!
+//! A FAILED tile is remembered, but not for ever: the network of a boat comes
+//! back. After a wait it is asked for again, and the wait doubles with each
+//! failure (retryDelay). The time is the time that the host gives
+//! (`advance`). The slot stays `.failed` until an answer that is not a
+//! failure, so a retry does not make a finished map busy.
+//!
 //! THREADING. The cache's slot table belongs to the OWNER thread: `want`,
 //! `get`, `tick` and eviction all run there and take no lock. Workers touch
 //! only the request and result queues, under `mu`. The allocator must be
@@ -56,8 +62,8 @@ pub const Fetch = union(enum) {
     empty,
     /// Not answerable yet — ask again. NEVER cacheable (the parking rule).
     not_ready,
-    /// The source has a tile but could not produce it. Cacheable: retrying a
-    /// corrupt tile every frame is a busy loop, not resilience.
+    /// The source has a tile but could not produce it. Cached for a time:
+    /// retrying a corrupt tile every frame is a busy loop.
     failed,
 };
 
@@ -448,7 +454,17 @@ const Slot = struct {
     bytes: usize = 0,
     /// `tick` count at last `want`, for the eviction sweep.
     used: u64 = 0,
+    /// For a `.failed` slot: the failures in a row, the time of the next
+    /// request, and whether that request is on its way.
+    fails: u8 = 0,
+    retry_at: f64 = 0,
+    retrying: bool = false,
 };
+
+/// Seconds from failure number `fails` to the next request.
+fn retryDelay(fails: u8) f64 {
+    return @min(60, @as(f64, @floatFromInt(@as(u32, 1) << @min(fails, 6))));
+}
 
 const Result = struct {
     key: u64,
@@ -477,6 +493,8 @@ pub const Cache = struct {
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     resident: usize = 0,
     ticks: u64 = 0,
+    /// Seconds that the host gave (`advance`).
+    now: f64 = 0,
     /// Bumps whenever the resident set changes, so a Map can tell "something
     /// landed" from "nothing happened" without walking the table.
     generation: u64 = 0,
@@ -549,6 +567,8 @@ pub const Cache = struct {
         const k = key.pack();
         if (self.slots.getPtr(k)) |s| {
             s.used = self.ticks;
+            if (s.state == .failed and !s.retrying and self.now >= s.retry_at)
+                s.retrying = self.enqueue(k);
             return s.state;
         }
         if (!self.enqueue(k)) return .loading;
@@ -614,6 +634,11 @@ pub const Cache = struct {
         return self.resident;
     }
 
+    /// Tell the cache that time passed. It reads no clock.
+    pub fn advance(self: *Cache, dt: f64) void {
+        self.now += dt;
+    }
+
     /// Adopt finished tiles and evict down to budget. Owner thread, once a
     /// frame. Returns true when anything landed (the frame has new content).
     pub fn tick(self: *Cache) bool {
@@ -635,9 +660,17 @@ pub const Cache = struct {
                 // The parking rule: an unanswerable request is forgotten, not
                 // remembered as empty, so the next frame asks again.
                 self.freeResult(r);
-                _ = self.slots.remove(r.key);
+                // A retry that parks stays a failed tile, and the next frame
+                // asks again.
+                if (s.retrying) s.retrying = false else _ = self.slots.remove(r.key);
                 continue;
             }
+            s.retrying = false;
+            if (r.state == .failed) {
+                s.fails +|= 1;
+                s.retry_at = self.now + retryDelay(s.fails);
+                if (s.state == .failed) continue; // no change
+            } else s.fails = 0;
             self.freeSlot(s);
             s.state = r.state;
             s.payload = r.payload;

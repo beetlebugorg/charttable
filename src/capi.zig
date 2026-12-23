@@ -1793,6 +1793,8 @@ const TestHost = struct {
     missing: std.ArrayListUnmanaged([]const u8) = .empty,
     w: u32 = 0,
     px: []u8 = &.{},
+    /// The time of one tick of `settle`.
+    dt: f64 = 16,
 
     const Opts = struct { w: u32 = 512, h: u32 = 512, maxzoom: u8 = 14 };
 
@@ -1848,7 +1850,7 @@ const TestHost = struct {
 
     fn settle(self: *TestHost) !void {
         for (0..5000) |_| {
-            try testing.expectEqual(OK, charttable_tick(self.h, 16));
+            try testing.expectEqual(OK, charttable_tick(self.h, self.dt));
             if (charttable_idle(self.h) == 1) return;
             @import("util/lock.zig").sleepMs(1);
         }
@@ -2129,4 +2131,41 @@ test "capi: a paint change right after a new style does not touch the old scene"
         "{\"id\": \"other\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"none\"}]}";
     try testing.expectEqual(OK, charttable_set_style_json(t.h, style.ptr, style.len));
     try testing.expectEqual(@as(c_int, 0), t.setPaint("other", "fill-color", "\"#ff0000\""));
+}
+
+test "capi: a tile that failed is asked for again and then draws" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4);
+    t.status = 2;
+    t.dt = 0;
+    try t.settle();
+    const first = t.asks;
+    try testing.expectEqual(first, charttable_failed_tiles(t.h));
+    // Before the wait ends, the map asks for nothing.
+    for (0..19) |_| try testing.expectEqual(OK, charttable_tick(t.h, 100));
+    try testing.expectEqual(first, t.asks);
+
+    // The network is still down. The map asks again, the count and the idle
+    // state stay, and the wait gets longer: at most 6 times in 100 s.
+    for (0..1000) |_| {
+        try testing.expectEqual(OK, charttable_tick(t.h, 100));
+        try testing.expectEqual(first, charttable_failed_tiles(t.h));
+        try testing.expectEqual(@as(c_int, 1), charttable_idle(t.h));
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expect(t.asks >= first * 2);
+    try testing.expect(t.asks <= first * 7);
+
+    // It is up again.
+    t.status = 0;
+    for (0..2000) |_| {
+        try testing.expectEqual(OK, charttable_tick(t.h, 100));
+        if (charttable_failed_tiles(t.h) == 0) break;
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 256));
 }

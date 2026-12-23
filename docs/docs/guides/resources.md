@@ -7,7 +7,7 @@ charttable has no network code, and it opens no URL of a style. The host gives i
 1. Set the style. The map reads the type, the `encoding`, and the `maxzoom` of the source from it.
 2. Set the callback with `charttable_set_resource_provider`. One callback serves all sources of the map.
 3. Name each source with `charttable_add_source_provided`.
-4. Call `charttable_tick` or `charttable_render`. charttable calls the callback for each tile that the map needs. It asks again for a tile only after the cache dropped it.
+4. Call `charttable_tick` or `charttable_render`. charttable calls the callback for each tile that the map needs. It asks again for a tile after the cache dropped it, or after a failure.
 5. Answer each request with `charttable_resource_respond`, in the callback or later.
 
 This program gives each request the same small tile. It draws nothing, so it needs no window. `tiles.c`:
@@ -102,7 +102,7 @@ idle: 1, hits: 1
 |---|---|---|
 | `CHARTTABLE_RESOURCE_OK` | The bytes are the tile. | It copies the bytes before the call returns, and decodes them on a worker thread. |
 | `CHARTTABLE_RESOURCE_EMPTY` | The source has no tile there. | It draws nothing there, and does not ask again. |
-| `CHARTTABLE_RESOURCE_FAILED` | The host has no tile, because of an error. | It draws a hatch over the area of the tile, and does not ask again. |
+| `CHARTTABLE_RESOURCE_FAILED` | The host has no tile, because of an error. | It draws a hatch over the area of the tile, and asks again after 2 seconds. The wait doubles with each failure, up to 60 seconds. |
 
 - **Any thread can answer**, at any time. A download thread can call the function when it has the bytes.
 - **Answer each request.** A request with no answer keeps `charttable_idle` at 0, and later scenes wait for it ([The map and the scene](../concepts/scene.md)).
@@ -111,7 +111,7 @@ idle: 1, hits: 1
 - A second answer for one request has no effect.
 
 > [!WARNING]
-> `EMPTY` and `FAILED` are final for the life of the map. When a download fails because the network is down, do not answer. Keep the request, and answer it when the download works.
+> `EMPTY` is final for the life of the map. When a download fails because the network is down, answer with `FAILED`. The map then shows that data is missing, and asks again.
 
 charttable does not tell the host when the view leaves a tile that it asked for. The answer is still useful: the map uses it when the view comes back.
 

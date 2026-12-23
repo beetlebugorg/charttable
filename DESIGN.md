@@ -84,7 +84,7 @@ An expression that fails for a feature gives the default of the property, and ne
 
 ## Tiles
 
-- A tile that the source cannot give yet is not an empty tile. The cache forgets the request, and the next update asks again. An empty or failed answer stays in the cache.
+- A tile that the source cannot give yet is not an empty tile. The cache forgets the request, and the next update asks again. An empty answer stays in the cache. A failed tile is asked for again after a wait that doubles, from 2 to 60 seconds of the time of the host.
 - A failed tile is not an empty tile. The scene has a hatch over its area, on top of all layers, and the API counts it.
 - The library never opens the `url` or the `tiles` of a source. The host binds each source by its name.
 - An archive is memory-mapped. More than one archive can serve one source.

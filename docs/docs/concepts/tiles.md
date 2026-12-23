@@ -60,8 +60,9 @@ During a zoom, the map also asks for the tiles of the zoom that the camera moves
 - **empty**: the source has no data there. The tile draws nothing.
 - **failed**: the source could not give the tile, or the bytes do not decode. The map draws a hatch over the area of the tile, on top of all layers, so that missing data does not look like an area with no features. [`charttable_failed_tiles`](https://beetlebug.org/charttable/reference/charttable_failed_tiles/) gives the number of these tiles.
 
-> [!WARNING]
-> The map never asks again for a tile that is empty or failed. A new style or a second bind of the source does not change this. A host that lost its network connection should keep the request, and answer it when the tile is there. Only a new map asks for each tile again.
+The map asks again for a failed tile: 2 seconds after the failure, and then after a wait that doubles up to 60 seconds. The seconds are the time that the host gives to `charttable_tick`. So a host that draws only on a change must also call it now and then, such as one time each second, while `charttable_failed_tiles` is not 0. During a new request the tile stays a failed tile, and `charttable_idle` stays 1.
+
+The map keeps the answer "empty". Only a new map asks for such a tile again.
 
 ## The cache and the workers
 

@@ -16,7 +16,7 @@ command charttable_tick {
 
         A tick does not wait for a tile or for a build. It needs no surface and works on any thread.
     }
-    argument dt_ms { summary {The time since the last tick, in milliseconds. With 0 or less, the animations do not move.} }
+    argument dt_ms { summary {The time since the last tick, in milliseconds. With 0 or less, the animations do not move, and the map does not ask again for a failed tile.} }
     returns {`CHARTTABLE_OK`, or a negative status.}
     status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
     status CHARTTABLE_ERR_MEMORY {The update of the map failed, because an allocation failed.}
@@ -99,6 +99,8 @@ command charttable_failed_tiles {
         A tile fails when the host answers with `CHARTTABLE_RESOURCE_FAILED`, when an archive cannot read it, or when its bytes do not decode. An empty tile does not count.
 
         The map draws a hatch over the area of each failed tile, on top of all layers. Without the hatch the area shows the background, which looks like an area with no features. Use the number to tell the user that data is missing.
+
+        The map asks again for a failed tile after some time: see `charttable_resource_respond`. The number goes down when the data comes.
     }
     returns {The number of tiles, for all sources. 0 for a NULL handle.}
     code c {
