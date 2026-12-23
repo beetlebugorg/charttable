@@ -218,14 +218,22 @@ pub fn refillPaint(
 }
 
 /// Refill the spans belonging to ONE layer, whatever its zoom behavior —
-/// what a host's setPaintProperty needs. Returns false when that layer's
-/// color is per-feature, in which case the caller must rebuild.
+/// what a host's setPaintProperty needs. Returns false when a refill cannot
+/// show the change, in which case the caller must rebuild:
+///   * `name` is not the color or the opacity of the layer. A width and a
+///     dash are geometry.
+///   * The color of the layer is per-feature.
+///   * The scene has a paint pair. The shader mixes the two halves, and only
+///     the lower one is uploaded for a refill.
+///   * The new color is translucent, and a range of the layer is in the
+///     opaque pass.
 pub fn refillLayerPaint(
     arena: std.mem.Allocator,
     style: *const styles.Style,
     built: *Built,
     zoom: f64,
     layer: u32,
+    name: []const u8,
 ) bool {
     // The span says WHERE the layer's vertices are; whether a refill can
     // reproduce its color depends on the style as it is NOW. A host that
@@ -233,8 +241,24 @@ pub fn refillLayerPaint(
     // claiming refillable, and honoring it would paint every feature the
     // same wrong color.
     if (layer >= style.layers.len) return false;
-    if (!paintKindOf(&style.layers[layer]).refillable) return false;
+    const sl = &style.layers[layer];
+    if (!paintKindOf(sl).refillable) return false;
+    const names: [2][]const u8 = if (sl.kind == .fill) .{ "fill-color", "fill-opacity" } else .{ "line-color", "line-opacity" };
+    if (!std.mem.eql(u8, name, names[0]) and !std.mem.eql(u8, name, names[1])) return false;
+    if (built.paint_hi.len > 0) return false;
+    var ctx = eval_mod.Context{ .zoom = zoom };
+    var errors: usize = 0;
+    const color = evalPaintAt(arena, sl, &ctx, &errors) orelse return false;
+    if (color.rgba8()[3] != OPAQUE_ALPHA) for (built.ranges) |r| {
+        if (r.paint_key == layer and (r.flags & types.Range.FLAG_OPAQUE) != 0) return false;
+    };
     return refillSpans(arena, style, built, zoom, .{ .layer = layer });
+}
+
+/// Whether `built` has geometry whose color a refill of `layer` writes.
+pub fn layerHasPaint(built: *const Built, layer: u32) bool {
+    for (built.paint_spans) |s| if (s.layer == layer) return true;
+    return false;
 }
 
 const RefillWhich = union(enum) {
@@ -1190,7 +1214,10 @@ pub fn buildSceneWithRasters(
                 .prim = .triangles,
                 // A pattern cell is mostly transparent: it must blend over
                 // what it decorates, never join the opaque pre-pass.
-                .flags = if (sl.kind == .fill and !is_pattern and all_opaque) types.Range.FLAG_OPAQUE else 0,
+                // A color that follows the zoom can become translucent with
+                // no new range, so it is not in the pre-pass either.
+                .flags = if (sl.kind == .fill and !is_pattern and all_opaque and
+                    !paint_kind.zoom_dependent and !zoom_data) types.Range.FLAG_OPAQUE else 0,
             });
         }
     }

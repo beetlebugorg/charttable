@@ -92,13 +92,7 @@ const char *red = "\"#c00000\"";
 int rc = charttable_set_paint_property(ct, "land", "fill-color", red, strlen(red));
 ```
 
-`charttable_set_paint_property` gives 1 when the map wrote only the colors again, and 0 when it makes a new scene. It gives 1 for a fill or line layer whose color and opacity do not depend on the feature. The new color is then in the next frame.
-
-> [!WARNING]
-> After the result 1, the map keeps triangles with the old color. A later build, such as after a pan, can draw the old color again. Set a color that must stay with `charttable_set_layout_property`.
-
-> [!WARNING]
-> For such a line layer, `charttable_set_paint_property` also gives 1 for `line-width` and `line-dasharray`, and the lines on the screen keep their old shape. It is the same for `fill-pattern` on such a fill layer. Use `charttable_set_layout_property` for these properties. It accepts the names of paint properties, and it always makes a new scene.
+`charttable_set_paint_property` gives 1 when the map wrote only the colors again, and 0 when it makes a new scene. A 1 is only for the color and the opacity of a fill or line layer, when they do not depend on the feature. The new color is then in the next frame. With a 0, the new value is in the next scene. A color that becomes translucent can give 0 too.
 
 ## Replace the style
 

@@ -232,6 +232,8 @@ pub const Map = struct {
     arenas: [2]std.heap.ArenaAllocator,
     live: usize = 0,
     built: ?Built = null,
+    /// The style generation that `built` is for.
+    built_style_generation: u64 = 0,
     /// Bumps once per rebuild. A host that has uploaded generation N knows a
     /// frame at generation N needs no upload — the "pan changed no buffers"
     /// probe the acceptance test asserts on.
@@ -322,6 +324,7 @@ pub const Map = struct {
     /// chosen again.
     wanted_sig: u64 = 0,
     build_style: ?*const styles.Style = null,
+    build_style_generation: u64 = 0,
     build_in: BuildInputs = .{ .origin = .{ .x = 0, .y = 0 }, .zoom = 0, .budget = 0, .blank = true },
     staged: Staged = .{},
 
@@ -523,9 +526,23 @@ pub const Map = struct {
             return false;
         };
         const a = self.arenas[self.live].allocator();
-        if (map.refillLayerPaint(a, style, b, self.cam.zoom, idx)) {
+        // A scene of an earlier style has other layers at the same index.
+        const current = self.built_style_generation == self.style_generation;
+        if (current and map.refillLayerPaint(a, style, b, self.cam.zoom, idx, name)) {
             self.paint_generation += 1;
             self.paint_refills += 1;
+            // The next scene is made from the buckets and the programs, and
+            // both have the old value.
+            var it = self.buckets.valueIterator();
+            while (it.next()) |bucket| {
+                if (bucket.style_generation != self.style_generation) continue;
+                // A bucket that is not in the live scene can need new ranges
+                // when the live scene does not. It is built again.
+                if (map.layerHasPaint(&bucket.built, idx) and
+                    !map.refillLayerPaint(bucket.arena.allocator(), style, &bucket.built, bucket.zoom, idx, name))
+                    bucket.style_generation = 0;
+            }
+            self.progs.reset();
             return true;
         }
         // A paint change a refill cannot serve rebuilds -- and the cached
@@ -1534,6 +1551,7 @@ pub const Map = struct {
         try self.chooseFades(have);
         self.supply_wait = 0;
         self.build_style = style;
+        self.build_style_generation = self.style_generation;
         self.build_in = self.buildInputs();
         self.staged = .{};
         self.build_done.store(false, .release);
@@ -1956,6 +1974,7 @@ pub const Map = struct {
         }
         self.built = st.built;
         self.live = st.arena;
+        self.built_style_generation = self.build_style_generation;
         self.scene_generation += 1;
         self.paint_generation += 1;
         self.rebuilds += 1;

@@ -2030,3 +2030,103 @@ test "capi: a layer with a minzoom above the maxzoom of the source draws" {
     try t.snap();
     try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 256));
 }
+
+test "capi: a paint color stays after the next build" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4);
+    try t.settle();
+    try testing.expectEqual(@as(c_int, 1), t.setPaint("f", "fill-color", "\"#ff0000\""));
+    try t.snap();
+    try testing.expectEqual([3]u8{ 255, 0, 0 }, t.at(256, 256));
+    // Leave the coverage of the scene. The next one uses the same tiles again.
+    charttable_pan(t.h, 200, 0);
+    try t.settle();
+    try t.snap();
+    for ([_]usize{ 20, 256, 490 }) |x| try testing.expectEqual([3]u8{ 255, 0, 0 }, t.at(x, 256));
+}
+
+test "capi: a paint change of a layer from an expression stays after the next build" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"f\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\"," ++
+        " \"paint\": {\"fill-color\": [\"step\", [\"zoom\"], \"#00ff00\", 10, \"#0000ff\"]}}", .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4);
+    try t.settle();
+    try testing.expectEqual(@as(c_int, 1), t.setPaint("f", "fill-color", "\"#ff0000\""));
+    charttable_pan(t.h, 900, 0);
+    try t.settle();
+    try t.snap();
+    for ([_]usize{ 20, 256, 490 }) |x| try testing.expectEqual([3]u8{ 255, 0, 0 }, t.at(x, 256));
+}
+
+test "capi: a new line-width and line-dasharray show" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"l\", \"type\": \"line\", \"source\": \"s\", \"source-layer\": \"a\"," ++
+        " \"paint\": {\"line-color\": \"#00ff00\", \"line-width\": 2}}", .{});
+    defer t.close();
+    // The tile 1/1/0 has this line at its middle, from west to east.
+    t.tile = try TestTile.make(t.arena.allocator(), .line, &.{ .{ 0, 2048 }, .{ 4096, 2048 } });
+    t.view(90, 66.51326, 1);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 256));
+    try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(256, 263));
+    try testing.expect(t.setPaint("l", "line-width", "20") >= 0);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 263));
+    try testing.expect(t.setPaint("l", "line-dasharray", "[1, 1]") >= 0);
+    try t.settle();
+    try t.snap();
+    var gaps: usize = 0;
+    for (0..512) |x| gaps += @intFromBool(t.at(x, 256)[1] == 0);
+    try testing.expect(gaps > 100);
+}
+
+test "capi: a fill that becomes translucent shows what is below it" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"low\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-color\": \"#ff0000\"}}," ++
+        "{\"id\": \"top\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-color\": \"#00ff00\"}}", .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4);
+    try t.settle();
+    try testing.expect(t.setPaint("top", "fill-opacity", "0.5") >= 0);
+    try t.settle();
+    try t.snap();
+    const c = t.at(256, 256);
+    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(c[0])), 2);
+    try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(c[1])), 2);
+}
+
+test "capi: a paint color is full in a scene with a pair of colors" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"f\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-color\": \"#00ff00\"}}," ++
+        "{\"id\": \"p\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-color\": \"#0000ff\"," ++
+        " \"fill-opacity\": [\"interpolate\", [\"linear\"], [\"zoom\"], 0, 0, 24, [\"*\", 0, [\"to-number\", [\"get\", \"x\"], 0]]]}}", .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4.5);
+    try t.settle();
+    try testing.expect(handle(t.h).?.m.scene().?.paint_hi.len > 0);
+    try testing.expect(t.setPaint("f", "fill-color", "\"#ff0000\"") >= 0);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 255, 0, 0 }, t.at(256, 256));
+}
+
+test "capi: a paint change right after a new style does not touch the old scene" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 4);
+    try t.settle();
+    // The layer with the index of the old fill is another layer now.
+    const style = "{\"version\": 8, \"sources\": {\"s\": {\"type\": \"vector\", \"tiles\": [\"x\"], \"maxzoom\": 14}}, \"layers\": [" ++ black_bg ++
+        "{\"id\": \"other\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"none\"}]}";
+    try testing.expectEqual(OK, charttable_set_style_json(t.h, style.ptr, style.len));
+    try testing.expectEqual(@as(c_int, 0), t.setPaint("other", "fill-color", "\"#ff0000\""));
+}

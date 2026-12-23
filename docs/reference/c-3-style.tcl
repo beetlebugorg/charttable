@@ -73,15 +73,7 @@ command charttable_set_paint_property {
     description {
         The value has the same form as in a style: a constant or an expression. A string keeps its JSON quotes: `"#ff0000"`.
 
-        When `fill-color` and `fill-opacity`, or `line-color` and `line-opacity`, have one value for the whole layer, a change of them needs no new geometry, and the call gives 1. When one of them comes from the features, and on a symbol, raster, or background layer, the scene builds again, and the call gives 0. The two results are both a success.
-
-        > [!WARNING]
-        > The result 1 has two faults:
-        >
-        > - The new color is only in the scene on the screen. A later build, such as after a pan or a new tile, can draw the old color again.
-        > - On a fill or line layer with one color, the call gives 1 for each other property too, such as `line-width` and `line-dasharray`, and the new value does not show.
-        >
-        > `charttable_set_layout_property` has neither fault. It accepts the paint properties too, and always builds the scene again.
+        When `fill-color` and `fill-opacity`, or `line-color` and `line-opacity`, have one value for the whole layer, a change of them needs no new geometry, and the call gives 1. The new color is in the next frame and stays after the next build. When one of them comes from the features, for each other property, and on each other layer type, the scene builds again, and the call gives 0. A color that becomes translucent can give 0 too. The two results are both a success.
 
         The call waits for a build in progress. The old value stays in memory until the next `charttable_set_style_json`, so the memory grows when a host sets a property many times.
     }
@@ -108,7 +100,7 @@ command charttable_set_paint_property {
         name: []const u8,
         json_value: std.json.Value,
     ) !bool}
-        description {The value is a parsed `std.json.Value`, and the map keeps no pointer to it. The result is true when only the paint changed. The two faults of the tab C are in this function too, and `setLayoutProperty` has neither. The errors are `error.NoStyle`, `error.UnknownLayer`, `error.UnknownProperty`, `error.BadValue`, and `error.OutOfMemory`.}
+        description {The value is a parsed `std.json.Value`, and the map keeps no pointer to it. The result is true when only the paint changed. The errors are `error.NoStyle`, `error.UnknownLayer`, `error.UnknownProperty`, `error.BadValue`, and `error.OutOfMemory`.}
         code {
             _ = try map.setPaintProperty("water", "fill-color", .{ .string = "#ff0000" });
         }
@@ -124,7 +116,7 @@ command charttable_set_layout_property {
     description {
         The value has the same form as in a style. The scene always builds again.
 
-        The call finds the property by its name and does not check that it is a layout property. So it also sets a paint property that changes the geometry, such as `line-width`, and a color that must stay after the next build.
+        The call finds the property by its name and does not check that it is a layout property. So it sets a paint property too.
     }
     argument layer { summary {The `id` of the layer.} }
     argument name { summary {The name of the property, such as `icon-size`.} }

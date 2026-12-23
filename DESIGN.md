@@ -48,8 +48,7 @@ A vector tile also has geometry past its edge. The geometry stays, because the j
 
 The geometry and the colors of a vertex are in two buffers. A change of a color or an opacity that is the same for the whole fill or line layer writes only the color buffer. Each other change builds the scene again: a width, a value that comes from the feature, a color of another type of layer, a layout property, a filter, and the visibility.
 
-> [!WARNING]
-> The code has two faults here. A color that was set in this way is not in the buckets, so the old color comes back when a later build uses them. And `charttable_set_paint_property` treats each property of such a layer as a color, so a new `line-width` has no effect until the next change that builds the buckets again. `charttable_set_layout_property` accepts a paint property too, and always builds again.
+The same call writes the new color into the buckets, so a later build has it. A width, a dash, a pattern, or a color that becomes translucent needs a build.
 
 A color that depends on the zoom and on the feature has two values for each vertex, for the integer zoom below and above. The shader mixes them. The width of a line that depends on the zoom has a slope in the vertex.
 

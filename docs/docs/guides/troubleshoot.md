@@ -40,8 +40,6 @@ To print one line for each update of a map that is not idle, set the environment
 | The same call with a correct value | The style has no layer with this id, or charttable skipped the layer. | Look for the layer in the diagnostics. |
 | The same call with a property such as `line-blur` | charttable does not have the property. | See [Style spec support](../style-support.md). |
 
-When `charttable_set_paint_property` gives 1 and the new value does not show, or the old color comes back after a pan, call [`charttable_set_layout_property`](https://beetlebug.org/charttable/reference/charttable_set_layout_property/) with the same arguments. [Styles](../concepts/styles.md#change-a-style-that-is-on-the-screen) has the reason.
-
 ## A layer does not draw
 
 | Diagnostic, or its start | Cause | Fix |
