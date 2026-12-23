@@ -607,6 +607,26 @@ void ctm_end_frame_cb(ctm_frame *f, void (*on_done)(void *user), void *user) {
     free(f);
 }
 
+static void signal_done(void *user) {
+    dispatch_semaphore_signal((dispatch_semaphore_t)user);
+}
+
+void ctm_end_frame_wait(ctm_frame *f) {
+    if (!f) return;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    ctm_end_frame_cb(f, signal_done, (void *)done);
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    dispatch_release(done);
+}
+
+void ctm_retain_mtl(void *mtl_texture) {
+    [(id)mtl_texture retain];
+}
+
+void ctm_release_mtl(void *mtl_texture) {
+    [(id)mtl_texture release];
+}
+
 double ctm_last_gpu_ms(ctm_ctx *c) {
     return c ? c->last_gpu_ms : 0;
 }

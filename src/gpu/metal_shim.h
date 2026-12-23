@@ -99,6 +99,12 @@ ctm_frame *ctm_begin_offscreen(ctm_ctx *c, uint32_t w_px, uint32_t h_px, const f
 ctm_frame *ctm_begin_frame_tex(ctm_ctx *c, void *mtl_texture, const float clear[4],
                                uint32_t *w_px, uint32_t *h_px);
 
+/* End a frame of ctm_begin_frame_tex and wait until its pixels exist. */
+void ctm_end_frame_wait(ctm_frame *f);
+/* Add or remove one reference of an id<MTLTexture>. */
+void ctm_retain_mtl(void *mtl_texture);
+void ctm_release_mtl(void *mtl_texture);
+
 void ctm_set_pipeline(ctm_frame *f, int which);
 /* 1 = opaque pass (depth LESS + write, draw front-to-back); 0 = blended pass
  * (LESS, no write, draw in paint order). Default per frame is 0. */

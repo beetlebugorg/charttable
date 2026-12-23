@@ -27,6 +27,7 @@ const scene = @import("../scene/types.zig");
 const batch = @import("../scene/batch.zig");
 const png = @import("../util/png.zig");
 const Lock = @import("../util/lock.zig").Lock;
+const SharedHandle = @import("shared.zig").SharedHandle;
 
 // Precompiled SPIR-V (shaders/vk/*.spv), converted to u32 words at comptime:
 // @embedFile data carries NO alignment guarantee and vkCreateShaderModule
@@ -254,6 +255,40 @@ const Tex = struct {
 pub const RasterTex = Tex;
 pub const RasterDraw = struct { tex: RasterTex, first: u32, count: u32 };
 
+/// The target of `Gpu.renderShared`: an image whose memory another device of
+/// the process can import.
+pub const SharedTexture = struct {
+    img: vk.VkImage = null,
+    mem: vk.VkDeviceMemory = null,
+    view: vk.VkImageView = null,
+    fb: vk.VkFramebuffer = null,
+    width: u32,
+    height: u32,
+    memory_type: u32 = 0,
+    size: u64 = 0,
+};
+
+/// What createDevice turned on for `SharedTexture`.
+const Sharing = struct {
+    get_fd: vk.PFN_vkGetMemoryFdKHR = null,
+    dedicated: bool = false,
+    device: [16]u8 = @splat(0),
+    driver: [16]u8 = @splat(0),
+};
+
+/// A queue of another device (VK_QUEUE_FAMILY_EXTERNAL).
+const QUEUE_FAMILY_EXTERNAL: u32 = std.math.maxInt(u32) - 1;
+
+fn hasNames(have: []const vk.VkExtensionProperties, want: []const [*:0]const u8) bool {
+    outer: for (want) |w| {
+        for (have) |*e| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&e.extensionName, 0), std.mem.span(w))) continue :outer;
+        }
+        return false;
+    }
+    return true;
+}
+
 pub const Gpu = struct {
     /// A VkQueue, a VkCommandBuffer, a VkFence and a VkDescriptorPool are all
     /// externally synchronised, and this backend holds one of each. The build
@@ -291,6 +326,8 @@ pub const Gpu = struct {
 
     render_pass: vk.VkRenderPass = null, // -> PRESENT (window)
     off_pass: vk.VkRenderPass = null, // -> TRANSFER_SRC (offscreen)
+    shared_pass: vk.VkRenderPass = null, // -> SHADER_READ_ONLY (createShared)
+    sharing: Sharing = .{},
 
     /// The depth target. It exists for ONE job: the raster underlay writes
     /// depth in front of the chart's opaque area fills, so those fills fail the
@@ -405,7 +442,7 @@ pub const Gpu = struct {
         const platform_ext = if (opts.native_handle != null) surfaceExtension(opts.native_kind) else null;
         const want_surface = platform_ext != null;
 
-        var inst_ext_buf: [4][*:0]const u8 = undefined;
+        var inst_ext_buf: [5][*:0]const u8 = undefined;
         var inst_ext_n: u32 = 0;
         if (want_surface) {
             inst_ext_buf[inst_ext_n] = "VK_KHR_surface";
@@ -413,6 +450,19 @@ pub const Gpu = struct {
             inst_ext_buf[inst_ext_n] = platform_ext.?;
             inst_ext_n += 1;
         }
+        // A renderer with no window can share its frames (createShared). The
+        // fence extension is only for the device ids of the sharing.
+        const share_inst = [_][*:0]const u8{ "VK_KHR_get_physical_device_properties2", "VK_KHR_external_memory_capabilities", "VK_KHR_external_fence_capabilities" };
+        const share_dev = [_][*:0]const u8{ "VK_KHR_external_memory", "VK_KHR_external_memory_fd" };
+        const dedicated_dev = [_][*:0]const u8{ "VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation" };
+        var ext_props: [512]vk.VkExtensionProperties = undefined;
+        var next: u32 = ext_props.len;
+        const can_share = builtin.os.tag == .linux and !want_surface and
+            vk.vkEnumerateInstanceExtensionProperties(null, &next, &ext_props) >= 0 and hasNames(ext_props[0..next], &share_inst);
+        if (can_share) for (share_inst) |e| {
+            inst_ext_buf[inst_ext_n] = e;
+            inst_ext_n += 1;
+        };
         if (inst_ext_n > 0) {
             ici.enabledExtensionCount = inst_ext_n;
             ici.ppEnabledExtensionNames = &inst_ext_buf;
@@ -483,6 +533,22 @@ pub const Gpu = struct {
             dev_ext_buf[dev_ext_n] = "VK_KHR_swapchain";
             dev_ext_n += 1;
         }
+        var sharing: Sharing = .{};
+        next = ext_props.len;
+        const shares = can_share and vk.vkEnumerateDeviceExtensionProperties(phys, null, &next, &ext_props) >= 0 and hasNames(ext_props[0..next], &share_dev);
+        if (shares) {
+            for (share_dev) |e| {
+                dev_ext_buf[dev_ext_n] = e;
+                dev_ext_n += 1;
+            }
+            if (hasNames(ext_props[0..next], &dedicated_dev)) {
+                sharing.dedicated = true;
+                for (dedicated_dev) |e| {
+                    dev_ext_buf[dev_ext_n] = e;
+                    dev_ext_n += 1;
+                }
+            }
+        }
         var dci = std.mem.zeroes(vk.VkDeviceCreateInfo);
         dci.sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         dci.queueCreateInfoCount = 1;
@@ -493,6 +559,20 @@ pub const Gpu = struct {
         try check(vk.vkCreateDevice(phys, &dci, null, &device), "vkCreateDevice");
         var queue: vk.VkQueue = null;
         vk.vkGetDeviceQueue(device, qfam, 0, &queue);
+        if (shares) {
+            const get: vk.PFN_vkGetPhysicalDeviceProperties2KHR = @ptrCast(vk.vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"));
+            if (get) |f| {
+                var ids = std.mem.zeroes(vk.VkPhysicalDeviceIDProperties);
+                ids.sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+                var p2 = std.mem.zeroes(vk.VkPhysicalDeviceProperties2);
+                p2.sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+                p2.pNext = &ids;
+                f(phys, &p2);
+                sharing.device = ids.deviceUUID;
+                sharing.driver = ids.driverUUID;
+                sharing.get_fd = @ptrCast(vk.vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+            }
+        }
         logInfo("vk: device up (%s), qfam=%u align=%u", .{ @as([*:0]const u8, @ptrCast(&lim.deviceName)), qfam, uni_align });
 
         var g = Gpu{
@@ -506,6 +586,7 @@ pub const Gpu = struct {
             .height = opts.height,
             .external_window = want_surface,
             .uni_align = uni_align,
+            .sharing = sharing,
         };
 
         // ---- surface + real size -------------------------------------------
@@ -2236,6 +2317,179 @@ pub const Gpu = struct {
         return try alloc.dupe(u8, self.download.mapped.?[0..n]);
     }
 
+    /// A texture of the size of the frame for `renderShared`. Only a Gpu with
+    /// no window has them, on a driver that exports memory.
+    pub fn createShared(self: *Gpu) !SharedTexture {
+        self.mu.lock();
+        defer self.mu.unlock();
+        if (self.sharing.get_fd == null or self.color_format != vk.VK_FORMAT_R8G8B8A8_UNORM) return error.Unsupported;
+        try self.ensureMsaa();
+        try self.ensureDepth();
+        if (self.shared_pass == null) self.shared_pass = try self.makePass(vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        var t: SharedTexture = .{ .width = self.width, .height = self.height };
+        errdefer self.destroySharedHeld(&t);
+        var ext = std.mem.zeroes(vk.VkExternalMemoryImageCreateInfo);
+        ext.sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+        ext.handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        // The importer makes its image with these values too: see SharedHandle.
+        var ii = std.mem.zeroes(vk.VkImageCreateInfo);
+        ii.sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ii.pNext = &ext;
+        ii.imageType = vk.VK_IMAGE_TYPE_2D;
+        ii.format = self.color_format;
+        ii.extent = .{ .width = t.width, .height = t.height, .depth = 1 };
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = vk.VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = vk.VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        ii.sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE;
+        ii.initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED;
+        try check(vk.vkCreateImage(self.device, &ii, null, &t.img), "shared image");
+        var req: vk.VkMemoryRequirements = undefined;
+        vk.vkGetImageMemoryRequirements(self.device, t.img, &req);
+        var dedicated = std.mem.zeroes(vk.VkMemoryDedicatedAllocateInfo);
+        dedicated.sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        dedicated.image = t.img;
+        var exp = std.mem.zeroes(vk.VkExportMemoryAllocateInfo);
+        exp.sType = vk.VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+        exp.handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        if (self.sharing.dedicated) exp.pNext = &dedicated;
+        var ai = std.mem.zeroes(vk.VkMemoryAllocateInfo);
+        ai.sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.pNext = &exp;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = try self.memType(req.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        try check(vk.vkAllocateMemory(self.device, &ai, null, &t.mem), "shared memory");
+        try check(vk.vkBindImageMemory(self.device, t.img, t.mem, 0), "bind shared memory");
+        t.size = ai.allocationSize;
+        t.memory_type = ai.memoryTypeIndex;
+        var vi = std.mem.zeroes(vk.VkImageViewCreateInfo);
+        vi.sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image = t.img;
+        vi.viewType = vk.VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = self.color_format;
+        vi.subresourceRange = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = 0, .levelCount = 1, .baseArrayLayer = 0, .layerCount = 1 };
+        try check(vk.vkCreateImageView(self.device, &vi, null, &t.view), "shared view");
+        return t;
+    }
+
+    pub fn destroyShared(self: *Gpu, t: *SharedTexture) void {
+        self.mu.lock();
+        defer self.mu.unlock();
+        self.destroySharedHeld(t);
+    }
+
+    /// renderShared waits for its frame, so the GPU reads none of these.
+    fn destroySharedHeld(self: *Gpu, t: *SharedTexture) void {
+        if (t.fb != null) vk.vkDestroyFramebuffer(self.device, t.fb, null);
+        if (t.view != null) vk.vkDestroyImageView(self.device, t.view, null);
+        if (t.img != null) vk.vkDestroyImage(self.device, t.img, null);
+        if (t.mem != null) vk.vkFreeMemory(self.device, t.mem, null);
+        t.* = .{ .width = 0, .height = 0 };
+    }
+
+    /// The handle of T for another renderer. The caller frees it with
+    /// `freeSharedHandle`, and can do so after `destroyShared`: the memory
+    /// lives as long as a handle or an import of it.
+    pub fn sharedHandle(self: *Gpu, t: *const SharedTexture) !SharedHandle {
+        self.mu.lock();
+        defer self.mu.unlock();
+        var gi = std.mem.zeroes(vk.VkMemoryGetFdInfoKHR);
+        gi.sType = vk.VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+        gi.memory = t.mem;
+        gi.handleType = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        var fd: c_int = -1;
+        try check((self.sharing.get_fd orelse return error.Unsupported)(self.device, &gi, &fd), "vkGetMemoryFdKHR");
+        return .{
+            .kind = .vulkan,
+            .width = t.width,
+            .height = t.height,
+            .fd = fd,
+            .memory_type = t.memory_type,
+            .size = t.size,
+            .dedicated = @intFromBool(self.sharing.dedicated),
+            .device = self.sharing.device,
+            .driver = self.sharing.driver,
+        };
+    }
+
+    /// It runs on any thread and needs no Gpu.
+    pub fn freeSharedHandle(h: *SharedHandle) void {
+        if (h.fd >= 0) _ = std.c.close(h.fd);
+        h.fd = -1;
+    }
+
+    /// Renders one frame into T, waits for it, and releases the image to the
+    /// other device in the layout SHADER_READ_ONLY_OPTIMAL. The other device
+    /// must have ended its use of the previous picture of T. False when the
+    /// frame did not draw, or has another size than T.
+    pub fn renderShared(self: *Gpu, u: Uniforms, t: *SharedTexture) bool {
+        self.mu.lock();
+        defer self.mu.unlock();
+        if (self.lost or t.width != self.width or t.height != self.height) return false;
+        self.renderSharedHeld(u, t) catch |e| {
+            if (e == error.DeviceLost) self.lost = true;
+            return false;
+        };
+        return true;
+    }
+
+    fn renderSharedHeld(self: *Gpu, u: Uniforms, t: *SharedTexture) !void {
+        // The framebuffer is new for each frame: a resize and back can free
+        // the attachments that it shares with the other targets.
+        try self.ensureMsaa();
+        try self.ensureDepth();
+        _ = vk.vkWaitForFences(self.device, 1, &self.fence, vk.VK_TRUE, std.math.maxInt(u64));
+        if (t.fb != null) vk.vkDestroyFramebuffer(self.device, t.fb, null);
+        t.fb = null;
+        const atts = if (self.msaa_used)
+            [3]vk.VkImageView{ self.msaa_view, t.view, self.depth_view }
+        else
+            [3]vk.VkImageView{ t.view, self.depth_view, null };
+        var fb = std.mem.zeroes(vk.VkFramebufferCreateInfo);
+        fb.sType = vk.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = self.shared_pass;
+        fb.attachmentCount = if (self.msaa_used) 3 else 2;
+        fb.pAttachments = &atts;
+        fb.width = t.width;
+        fb.height = t.height;
+        fb.layers = 1;
+        try check(vk.vkCreateFramebuffer(self.device, &fb, null, &t.fb), "shared fb");
+
+        try check(vk.vkResetCommandBuffer(self.cmd, 0), "reset cmd");
+        var bi = std.mem.zeroes(vk.VkCommandBufferBeginInfo);
+        bi.sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        try check(vk.vkBeginCommandBuffer(self.cmd, &bi), "begin cmd");
+        self.recordDraws(self.cmd, self.shared_pass, t.fb, u);
+        var b = std.mem.zeroes(vk.VkImageMemoryBarrier);
+        b.sType = vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.srcAccessMask = vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        b.oldLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.newLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = self.qfam;
+        b.dstQueueFamilyIndex = QUEUE_FAMILY_EXTERNAL;
+        b.image = t.img;
+        b.subresourceRange = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = 0, .levelCount = 1, .baseArrayLayer = 0, .layerCount = 1 };
+        vk.vkCmdPipelineBarrier(self.cmd, vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, vk.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, null, 0, null, 1, &b);
+        try check(vk.vkEndCommandBuffer(self.cmd), "end cmd");
+        var si = std.mem.zeroes(vk.VkSubmitInfo);
+        si.sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &self.cmd;
+        // The reset comes last: a failure before it must not leave the fence
+        // unsignaled, or the next wait never ends.
+        _ = vk.vkResetFences(self.device, 1, &self.fence);
+        const r = vk.vkQueueSubmit(self.queue, 1, &si, self.fence);
+        if (r == vk.VK_ERROR_DEVICE_LOST) return error.DeviceLost;
+        try check(r, "submit shared");
+        const wr = vk.vkWaitForFences(self.device, 1, &self.fence, vk.VK_TRUE, std.math.maxInt(u64));
+        if (wr == vk.VK_ERROR_DEVICE_LOST) return error.DeviceLost;
+        try check(wr, "wait shared");
+        self.freeRetiredHeld();
+    }
+
     pub fn savePng(self: *Gpu, alloc: std.mem.Allocator, path: []const u8, u: Uniforms) !void {
         const pixels = try self.renderOffscreen(alloc, u);
         defer alloc.free(pixels);
@@ -2279,8 +2533,32 @@ pub const Gpu = struct {
         if (self.sampler != null) vk.vkDestroySampler(self.device, self.sampler, null);
         if (self.render_pass != null) vk.vkDestroyRenderPass(self.device, self.render_pass, null);
         if (self.off_pass != null) vk.vkDestroyRenderPass(self.device, self.off_pass, null);
+        if (self.shared_pass != null) vk.vkDestroyRenderPass(self.device, self.shared_pass, null);
         if (self.surface != null) vk.vkDestroySurfaceKHR(self.instance, self.surface, null);
         vk.vkDestroyDevice(self.device, null);
         vk.vkDestroyInstance(self.instance, null);
     }
 };
+
+test "vulkan: a shared texture exports its memory, and the handle outlives it" {
+    if (comptime builtin.os.tag != .linux or c_vk.android) return error.SkipZigTest;
+    var g = Gpu.init(.{ .width = 40, .height = 24 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    var t = g.createShared() catch |e| switch (e) {
+        error.Unsupported => return error.SkipZigTest,
+        else => return e,
+    };
+    try std.testing.expect(g.renderShared(std.mem.zeroes(Uniforms), &t));
+    try std.testing.expect(g.renderShared(std.mem.zeroes(Uniforms), &t));
+    var h = try g.sharedHandle(&t);
+    g.destroyShared(&t);
+    try std.testing.expect(h.fd >= 0 and h.size >= 40 * 24 * 4);
+    try std.testing.expectEqual([2]u32{ 40, 24 }, [2]u32{ h.width, h.height });
+    Gpu.freeSharedHandle(&h);
+    try std.testing.expectEqual(@as(c_int, -1), h.fd);
+    // A texture of another size than the frame draws nothing.
+    var old = try g.createShared();
+    defer g.destroyShared(&old);
+    g.resize(50, 24);
+    try std.testing.expect(!g.renderShared(std.mem.zeroes(Uniforms), &old));
+}

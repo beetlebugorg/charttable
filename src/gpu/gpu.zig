@@ -28,6 +28,10 @@ pub const NativeKind = impl.NativeKind;
 pub const Color = impl.Color;
 /// Whether the selected backend draws at all. False only for gpu_none.zig.
 pub const renders = impl.renders;
+/// A frame that another renderer of the process samples with no copy. `void`
+/// for a backend without `Gpu.createShared`.
+pub const SharedTexture = if (@hasDecl(impl, "SharedTexture")) impl.SharedTexture else void;
+pub const SharedHandle = @import("shared.zig").SharedHandle;
 
 test {
     _ = impl;
