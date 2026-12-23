@@ -184,9 +184,6 @@ The image has 32 × 32 pixels and the ratio 2, so it has 16 × 16 points on the 
 - **One call for each name.** charttable calls the callback one time for a name in the life of the map. After `charttable_set_sprite`, add the images again.
 - An image is at most as wide as the atlas: the width of the sprite sheet, or 511 pixels in a map with no sprite.
 
-> [!WARNING]
-> Add an image in the callback, or when `charttable_idle` gives 1. During a build, `charttable_add_image` gives `CHARTTABLE_OK`, and the image never gets into the atlas.
-
 ## Give glyphs
 
 A map draws text only with glyphs from the host. There are two forms:

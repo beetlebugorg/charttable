@@ -62,7 +62,6 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed each of these faults. F
 
 | Fault | Workaround |
 |---|---|
-| An image that `charttable_add_image` gets during a build is lost, and the call gives 0 ([`charttable_add_image`](https://beetlebug.org/charttable/reference/charttable_add_image/)). | Add the images before the first tick, or when `charttable_idle` gives 1. |
 | The missing-image callback gets no name while the map has no sprite and no image ([Give tiles, sprites, and glyphs](guides/resources.md)). | Add one image first. |
 | A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
 | The Zig package does not have the Vulkan headers, so a build with the Vulkan backend stops ([Use charttable in a Zig program](guides/zig.md#build-for-linux-and-android)). | Use a checkout, or the OpenGL ES backend. |

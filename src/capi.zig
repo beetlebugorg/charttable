@@ -60,6 +60,9 @@ pub const ERR_UNSUPPORTED: c_int = -7;
 /// entry point is no stricter than the decoders behind it.
 const max_image_dim: u32 = 16384;
 
+/// The width of the atlas of a map with no sprite.
+const empty_atlas_width: u32 = 512;
+
 /// Largest body accepted for one resource answer. This is the ingest point
 /// for every network tile, so it is the single place that bounds MVT decode
 /// work: layer, feature, key and point counts are all bounded by the bytes
@@ -680,6 +683,13 @@ fn respondTo(self: *Handle, req_id: u64, slice: []const u8, st: providers.Status
     for (self.provided.items) |pr| pr.provider.respond(req_id, slice, st);
 }
 
+/// After each update of the map: put the images that came during a build into
+/// the atlas, and then ask for the ones that the scene still misses.
+fn betweenBuilds(self: *Handle) void {
+    flushPendingImages(self);
+    collectMissing(self);
+}
+
 /// Apply images queued while a build was reading the atlases.
 fn flushPendingImages(self: *Handle) void {
     if (self.pending_images.items.len == 0 or self.m.buildInFlight()) return;
@@ -762,6 +772,10 @@ export fn charttable_add_image(
     // the build lands; a symbol that appears one frame later is invisible
     // next to a stall.
     if (self.m.buildInFlight()) {
+        // The status of addImage comes after this call, so its cheap checks
+        // are here too. Only a full atlas is not in the status.
+        if (!sprites.validRatio(pixel_ratio)) return ERR_ARG;
+        if (w >= if (self.sprite) |*s| s.width else empty_atlas_width) return ERR_ARG;
         const n = @as(usize, w) * h_px * 4;
         const img = Handle.PendingImage{
             .name = self.gpa.dupe(u8, std.mem.span(name)) catch return ERR_MEMORY,
@@ -773,6 +787,8 @@ export fn charttable_add_image(
         self.pending_images.append(self.gpa, img) catch return ERR_MEMORY;
         return OK;
     }
+    // An older image of the same name can be in the queue.
+    flushPendingImages(self);
     return applyImage(self, std.mem.span(name), rgba[0 .. @as(usize, w) * h_px * 4], w, h_px, pixel_ratio);
 }
 
@@ -788,7 +804,7 @@ fn applyImage(
 ) c_int {
     if (self.sprite == null) {
         // A style with no sprite still has to accept runtime images.
-        self.sprite = sprites.Sprite.initEmpty(self.gpa, 512) catch return ERR_MEMORY;
+        self.sprite = sprites.Sprite.initEmpty(self.gpa, empty_atlas_width) catch return ERR_MEMORY;
         self.m.setAssets(.{ .sprite = &self.sprite.?, .glyph_atlas = if (self.glyph_atlas) |*a| a else null });
     }
     self.sprite.?.addImage(name, rgba, w, h_px, pixel_ratio) catch return ERR_ARG;
@@ -803,6 +819,7 @@ export fn charttable_remove_image(h: ?*anyopaque, name: [*:0]const u8) callconv(
     defer self.mu.unlock();
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
+    flushPendingImages(self);
     if (self.sprite) |*s| s.removeImage(std.mem.span(name));
 }
 
@@ -822,7 +839,7 @@ export fn charttable_add_sprite_sheet(
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
     if (self.sprite == null) {
-        self.sprite = sprites.Sprite.initEmpty(self.gpa, 512) catch return ERR_MEMORY;
+        self.sprite = sprites.Sprite.initEmpty(self.gpa, empty_atlas_width) catch return ERR_MEMORY;
     }
     self.sprite.?.addSheet(std.mem.span(id), index_json[0..json_len], png_bytes[0..png_len]) catch |e| return switch (e) {
         error.OutOfMemory => ERR_MEMORY,
@@ -999,7 +1016,7 @@ export fn charttable_tick(h: ?*anyopaque, dt_ms: f64) callconv(.c) c_int {
     defer self.mu.unlock();
     self.m.advance(dt_ms / 1000.0);
     _ = self.m.update() catch return ERR_MEMORY;
-    collectMissing(self);
+    betweenBuilds(self);
     pumpResources(self);
     return OK;
 }
@@ -1025,7 +1042,7 @@ export fn charttable_render(h: ?*anyopaque) callconv(.c) c_int {
     defer self.mu.unlock();
     const g = if (self.g) |*g| g else return ERR_SURFACE;
     _ = self.m.update() catch return ERR_MEMORY;
-    collectMissing(self);
+    betweenBuilds(self);
     pumpResources(self);
     syncAtlases(self);
     _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
@@ -1050,7 +1067,7 @@ export fn charttable_render_gles(h: ?*anyopaque, target: ?*const GlesTarget) cal
         // A snapshot-only surface has its own context, not the host's.
         if (g.egl != null) return ERR_UNSUPPORTED;
         _ = self.m.update() catch return ERR_MEMORY;
-        collectMissing(self);
+        betweenBuilds(self);
         pumpResources(self);
         syncAtlases(self);
         _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
@@ -1068,7 +1085,7 @@ export fn charttable_snapshot_rgba(h: ?*anyopaque, dst: [*]u8, len: usize) callc
     const need = @as(usize, g.width) * g.height * 4;
     if (len < need) return ERR_ARG;
     _ = self.m.update() catch return ERR_MEMORY;
-    collectMissing(self);
+    betweenBuilds(self);
     syncAtlases(self);
     _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
     const px = g.renderOffscreen(self.gpa, self.m.uniforms()) catch return ERR_SURFACE;
@@ -2168,4 +2185,37 @@ test "capi: a tile that failed is asked for again and then draws" {
     try t.settle();
     try t.snap();
     try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 256));
+}
+
+test "capi: an image that comes during a build is in the map" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.status = 1;
+    try t.settle();
+    const self = handle(t.h).?;
+    const px: [16]u8 = @splat(255);
+    self.m.building = true; // a build that is not ready
+    try testing.expectEqual(OK, charttable_add_image(t.h, "buoy", &px, 2, 2, 1));
+    self.m.building = false;
+    try t.settle();
+    try testing.expect(self.sprite != null and self.sprite.?.lookup("buoy") != null);
+}
+
+test "capi: the last image of a name wins, and a removed image stays away" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.status = 1;
+    try t.settle();
+    const self = handle(t.h).?;
+    const px: [16]u8 = @splat(255);
+    for ([_][*:0]const u8{ "a", "b" }) |name| {
+        self.m.building = true;
+        try testing.expectEqual(OK, charttable_add_image(t.h, name, &px, 1, 1, 1));
+        self.m.building = false;
+    }
+    try testing.expectEqual(OK, charttable_add_image(t.h, "a", &px, 2, 2, 1));
+    charttable_remove_image(t.h, "b");
+    try t.settle();
+    try testing.expectEqual(@as(u32, 2), self.sprite.?.cell("a").?.w);
+    try testing.expect(self.sprite.?.cell("b") == null);
 }
