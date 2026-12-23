@@ -86,18 +86,11 @@ fn check(hr: d3d.HRESULT, comptime what: []const u8) !void {
     }
 }
 
-/// How to interpret Options.native_handle. Superset across backends so
-/// root/capi share one ABI; this backend accepts win32_hwnd and d3d12_panel.
+/// How to interpret Options.native_handle. The C API gives
+/// CHARTTABLE_ERR_UNSUPPORTED for each number that is not here.
 pub const NativeKind = enum(c_int) {
     none = 0,
-    metal_layer = 1,
-    cocoa_window = 2,
-    cocoa_view = 3,
     win32_hwnd = 4, // *const Win32Window
-    x11_window = 5,
-    uikit_windowscene = 6,
-    android_window = 7,
-    wayland_surface = 8,
     /// No handle at all: the backend makes a COMPOSITION swapchain and the
     /// host composes it into its own visual tree — a XAML SwapChainPanel via
     /// ISwapChainPanelNative::SetSwapChain, or a DirectComposition visual.
@@ -463,10 +456,7 @@ pub const Gpu = struct {
                     const w: *const Win32Window = @ptrCast(@alignCast(opts.native_handle orelse return error.Unsupported));
                     g.hwnd = w.hwnd orelse return error.Unsupported;
                 },
-                else => {
-                    logErr("native_kind {t} is neither a Win32 window nor a composition panel", .{opts.native_kind});
-                    return error.Unsupported;
-                },
+                .none => unreachable, // wantWindow
             }
             try g.createSwapchain();
         } else {
@@ -1800,9 +1790,9 @@ test "the vertex layouts match the scene contract" {
     try std.testing.expectEqual(@as(u32, 8), overlay_elems[1].AlignedByteOffset);
 }
 
-test "an unsupported native kind does not open a device" {
+test "a window kind with no window does not open a surface" {
     var w = Win32Window{ .hinstance = null, .hwnd = null };
-    const opts = Options{ .width = 16, .height = 16, .native_handle = &w, .native_kind = .x11_window };
+    const opts = Options{ .width = 16, .height = 16, .native_handle = &w, .native_kind = .win32_hwnd };
     try std.testing.expect(opts.wantWindow());
     if (Gpu.init(opts)) |g| {
         var open = g;

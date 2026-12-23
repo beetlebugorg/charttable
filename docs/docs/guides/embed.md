@@ -29,7 +29,7 @@ Call the attach, the render, and the snapshot on the thread that owns the surfac
 | Linux, Wayland | `CHARTTABLE_NATIVE_WAYLAND_SURFACE` | A struct with the display and the surface | Vulkan |
 | Android | `CHARTTABLE_NATIVE_ANDROID_WINDOW` | An `ANativeWindow *` | Vulkan |
 
-A value that the backend does not know gives `CHARTTABLE_ERR_UNSUPPORTED`. Vulkan and D3D12 know the window kinds of some other platforms: for these the attach gives `CHARTTABLE_OK` and makes a surface with no window. This comes from the code, not from a run. So use only the kinds of your backend, and test that `charttable_render` gives 1. A size of 0 gives `CHARTTABLE_ERR_ARG`, so do not attach a window that has no size.
+A kind of another backend gives `CHARTTABLE_ERR_UNSUPPORTED`. A kind of your backend for another platform, such as a Win32 window on Linux, gives a negative status too. Test that `charttable_render` gives 1. A size of 0 gives `CHARTTABLE_ERR_ARG`, so do not attach a window that has no size.
 
 The attach has the size in pixels. Then give the density and the size in points, in this order:
 

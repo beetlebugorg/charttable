@@ -2240,3 +2240,31 @@ test "capi: a map with no sprite reports the images that it misses" {
     try testing.expectEqual(@as(usize, 1), p.missing.items.len);
     try testing.expectEqualStrings("dots", p.missing.items[0]);
 }
+
+test "capi: attach refuses a window kind of another backend" {
+    if (!gpu.renders) return error.SkipZigTest;
+    const h = charttable_open(null) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    const os = @import("builtin").os.tag;
+    const metal = os.isDarwin();
+    const gles = @import("ct_build").gpu_gles;
+    const d3d12 = os == .windows and @import("ct_build").gpu_d3d12 and !gles;
+    const vk = !metal and !gles and !d3d12;
+    var dummy: [4]usize = @splat(0);
+    for (1..13) |i| {
+        const kind: c_int = @intCast(i);
+        const own = switch (kind) {
+            1 => metal,
+            4 => vk or d3d12,
+            5, 7, 8 => vk,
+            10 => d3d12,
+            11 => gles,
+            else => false,
+        };
+        if (own) continue;
+        try testing.expectEqual(ERR_UNSUPPORTED, charttable_attach_surface(h, kind, &dummy, 64, 64));
+        try testing.expectEqual(ERR_SURFACE, charttable_render(h));
+    }
+    // A Win32 window on another platform: no driver has it.
+    if (vk and os == .linux) try testing.expect(charttable_attach_surface(h, 4, &dummy, 64, 64) < 0);
+}

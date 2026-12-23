@@ -146,16 +146,12 @@ fn isSrgbFormat(fmt: vk.VkFormat) bool {
         fmt == vk.VK_FORMAT_A8B8G8R8_SRGB_PACK32;
 }
 
-/// How to interpret Options.native_handle. Superset across backends so
-/// root/capi share one ABI.
+/// How to interpret Options.native_handle: the kinds that createSurface has
+/// code for. The C API gives CHARTTABLE_ERR_UNSUPPORTED for each other number.
 pub const NativeKind = enum(c_int) {
     none = 0,
-    metal_layer = 1, // Apple CAMetalLayer* — capi/root ABI parity only
-    cocoa_window = 2,
-    cocoa_view = 3,
     win32_hwnd = 4, // *const Win32Window
     x11_window = 5, // *const X11Window
-    uikit_windowscene = 6,
     android_window = 7, // ANativeWindow* (from the Java Surface via JNI)
     wayland_surface = 8, // *const WaylandSurface
 };
@@ -205,7 +201,7 @@ fn surfaceExtension(kind: NativeKind) ?[*:0]const u8 {
         .win32_hwnd => "VK_KHR_win32_surface",
         .x11_window => "VK_KHR_xlib_surface",
         .wayland_surface => "VK_KHR_wayland_surface",
-        else => null,
+        .none => null,
     };
 }
 
@@ -1324,7 +1320,7 @@ pub const Gpu = struct {
                 };
                 try self.createSurfaceVia(instance, "vkCreateWaylandSurfaceKHR", VkWaylandSurfaceCreateInfoKHR, &ci);
             },
-            else => return error.VulkanFailure,
+            .none => return error.VulkanFailure,
         }
     }
 
