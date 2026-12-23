@@ -434,7 +434,7 @@ pub const State = enum {
     ready,
     /// The source has nothing here.
     empty,
-    /// The source had bytes that would not decode.
+    /// The source did not get the tile, or its bytes do not decode.
     failed,
 };
 
@@ -445,6 +445,11 @@ const Slot = struct {
     bytes: usize = 0,
     /// `tick` count at last `want`, for the eviction sweep.
     used: u64 = 0,
+    /// A failed fetch goes to the source again when `now_ms` is `retry_ms`.
+    /// The slot stays `failed` meanwhile, so the view keeps its answer.
+    retry_ms: f64 = std.math.inf(f64),
+    fails: u5 = 0,
+    asking: bool = false,
 };
 
 const Result = struct {
@@ -453,7 +458,15 @@ const Result = struct {
     payload: Payload = .none,
     arena: ?*std.heap.ArenaAllocator = null,
     bytes: usize = 0,
+    /// The source did not get the tile. Bytes that do not decode are not
+    /// `lost`: they would be the same bytes again.
+    lost: bool = false,
 };
+
+/// The time from a failed fetch to the next one: `retry_first_ms`, then
+/// twice as long each time, up to `retry_most_ms`.
+const retry_first_ms: f64 = 1_000;
+const retry_most_ms: f64 = 60_000;
 
 pub const Options = struct {
     /// Resident decoded bytes to keep. A z14 ENC tile decodes to a few
@@ -474,6 +487,8 @@ pub const Cache = struct {
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     resident: usize = 0,
     ticks: u64 = 0,
+    /// The clock of the host, as `advance` counts it.
+    now_ms: f64 = 0,
     /// Bumps whenever the resident set changes, so a Map can tell "something
     /// landed" from "nothing happened" without walking the table.
     generation: u64 = 0,
@@ -546,6 +561,7 @@ pub const Cache = struct {
         const k = key.pack();
         if (self.slots.getPtr(k)) |s| {
             s.used = self.ticks;
+            if (!s.asking and self.now_ms >= s.retry_ms) s.asking = self.enqueue(k);
             return s.state;
         }
         if (!self.enqueue(k)) return .loading;
@@ -611,6 +627,11 @@ pub const Cache = struct {
         return self.resident;
     }
 
+    /// Move the clock of the retries forward.
+    pub fn advance(self: *Cache, ms: f64) void {
+        if (ms > 0) self.now_ms += ms;
+    }
+
     /// Adopt finished tiles and evict down to budget. Owner thread, once a
     /// frame. Returns true when anything landed (the frame has new content).
     pub fn tick(self: *Cache) bool {
@@ -631,9 +652,20 @@ pub const Cache = struct {
             if (r.state == .loading) {
                 // The parking rule: an unanswerable request is forgotten, not
                 // remembered as empty, so the next frame asks again.
+                // A slot with a failed fetch stays, and `want` asks again.
                 self.freeResult(r);
-                _ = self.slots.remove(r.key);
+                if (s.asking) s.asking = false else _ = self.slots.remove(r.key);
                 continue;
+            }
+            s.asking = false;
+            if (r.lost) {
+                const wait = retry_first_ms * @as(f64, @floatFromInt(@as(u32, 1) << s.fails));
+                s.retry_ms = self.now_ms + @min(wait, retry_most_ms);
+                if (wait < retry_most_ms) s.fails += 1;
+                if (s.state == .failed) continue; // The view has this answer.
+            } else {
+                s.retry_ms = std.math.inf(f64);
+                s.fails = 0;
             }
             self.freeSlot(s);
             s.state = r.state;
@@ -771,7 +803,7 @@ pub const Cache = struct {
         const got = src.fetch(src.ptr, a, key.tileId());
         switch (got) {
             .empty => return .{ .key = k, .state = .empty },
-            .failed => return .{ .key = k, .state = .failed },
+            .failed => return .{ .key = k, .state = .failed, .lost = true },
             // `.loading` is how a parked request reaches `tick`, which drops
             // the slot rather than caching it.
             .not_ready => return .{ .key = k, .state = .loading },
@@ -832,12 +864,15 @@ const FakeSource = struct {
     tiles: std.AutoHashMapUnmanaged(u64, []const u8) = .empty,
     /// While set, every fetch parks instead of answering.
     park: bool = false,
+    /// While set, every fetch fails.
+    fail: std.atomic.Value(bool) = .init(false),
     fetches: std.atomic.Value(u32) = .init(0),
 
     fn fetch(ptr: ?*anyopaque, gpa: Allocator, id: coord.TileId) Fetch {
         const self: *FakeSource = @ptrCast(@alignCast(ptr.?));
         _ = self.fetches.fetchAdd(1, .monotonic);
         if (self.park) return .not_ready;
+        if (self.fail.load(.monotonic)) return .failed;
         const bytes = self.tiles.get(coord.zxyToTileId(id.z, id.x, id.y)) orelse return .empty;
         return .{ .bytes = gpa.dupe(u8, bytes) catch return .failed };
     }
@@ -944,6 +979,67 @@ test "cache: a parked request is never remembered as empty" {
         sleepMs(1);
     }
     try testing.expect(fake.fetches.load(.monotonic) > before);
+}
+
+test "cache: a failed fetch is asked again, each time after a longer wait" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake = FakeSource{ .fail = .init(true) };
+    defer fake.tiles.deinit(a);
+    try fake.tiles.put(a, coord.zxyToTileId(3, 4, 2), try emptyLayerTile(arena.allocator(), "areas"));
+    var cache = Cache.init(a, .{ .workers = 1 });
+    defer cache.deinit();
+    const si = try cache.addSource(fake.source());
+    const key = Key.of(si, .{ .z = 3, .x = 4, .y = 2 });
+
+    const Pred = struct {
+        fn answered(c: *Cache) bool {
+            var it = c.slots.valueIterator();
+            const s = it.next() orelse return false;
+            return s.state != .loading and !s.asking;
+        }
+    };
+    _ = cache.want(key);
+    try testing.expect(settle(&cache, Pred.answered));
+    try testing.expectEqual(State.failed, cache.want(key));
+    const waits = [_]f64{ 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000 };
+    for (waits, 1..) |wait, n| {
+        cache.advance(wait - 1);
+        try testing.expectEqual(State.failed, cache.want(key));
+        try testing.expect(Pred.answered(&cache));
+        try testing.expectEqual(@as(u32, @intCast(n)), fake.fetches.load(.monotonic));
+        cache.advance(1);
+        // The view keeps its answer while the source looks again.
+        try testing.expectEqual(State.failed, cache.want(key));
+        try testing.expectEqual(@as(usize, 0), cache.pending());
+        try testing.expect(settle(&cache, Pred.answered));
+    }
+    fake.fail.store(false, .monotonic);
+    cache.advance(60_000);
+    _ = cache.want(key);
+    try testing.expect(settle(&cache, Pred.answered));
+    try testing.expectEqual(State.ready, cache.want(key));
+}
+
+test "cache: a tile that does not decode is not asked again" {
+    const a = testing.allocator;
+    var fake = FakeSource{};
+    defer fake.tiles.deinit(a);
+    try fake.tiles.put(a, coord.zxyToTileId(3, 4, 2), "\xff\xff\xff");
+    var cache = Cache.init(a, .{ .workers = 1 });
+    defer cache.deinit();
+    const key = Key.of(try cache.addSource(fake.source()), .{ .z = 3, .x = 4, .y = 2 });
+    _ = cache.want(key);
+    const Pred = struct {
+        fn done(c: *Cache) bool {
+            return c.pending() == 0;
+        }
+    };
+    try testing.expect(settle(&cache, Pred.done));
+    cache.advance(1e9);
+    try testing.expectEqual(State.failed, cache.want(key));
+    try testing.expectEqual(@as(usize, 0), cache.reqs.items.len);
 }
 
 test "cache: eviction drops the least recently wanted and keeps this tick's" {

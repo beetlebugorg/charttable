@@ -247,7 +247,9 @@ int charttable_add_source_provided_opts(charttable *, const char *name,
 
 /* Answer one request. status 0 = bytes attached, 1 = no tile there, 2 = tried
  * and failed. Only status 0 reads `bytes`, which is copied before this
- * returns. Statuses 1 and 2 are remembered; a DELAY never is. An unknown or
+ * returns. Status 1 is remembered. After status 2 the map asks again for a tile
+ * that the view still needs: after 1 s, then after twice as long each time, up
+ * to 60 s, in the time that charttable_tick gets as dt_ms. An unknown or
  * already-answered id is ignored. */
 #define CHARTTABLE_RESOURCE_OK 0
 #define CHARTTABLE_RESOURCE_EMPTY 1

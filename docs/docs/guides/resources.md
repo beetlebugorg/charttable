@@ -102,7 +102,7 @@ idle: 1, hits: 1
 |---|---|---|
 | `CHARTTABLE_RESOURCE_OK` | The bytes are the tile. | It copies the bytes before the call returns, and decodes them on a worker thread. |
 | `CHARTTABLE_RESOURCE_EMPTY` | The source has no tile there. | It draws nothing there, and does not ask again. |
-| `CHARTTABLE_RESOURCE_FAILED` | The host has no tile, because of an error. | The same as for an empty tile. |
+| `CHARTTABLE_RESOURCE_FAILED` | The host did not get the tile, because of an error. | It draws nothing there, and asks again later. |
 
 - **Any thread can answer**, at any time. A download thread can call the function when it has the bytes.
 - **Answer each request.** A request with no answer keeps `charttable_idle` at 0, and later scenes wait for it ([The map and the scene](../concepts/scene.md)).
@@ -110,8 +110,10 @@ idle: 1, hits: 1
 - **One answer has at most 32 MiB.** A larger one is a failed tile.
 - A second answer for one request has no effect.
 
+After `FAILED` the map asks again while the view needs the tile: after 1 second, then after twice as long each time, up to 60 seconds. So a map that starts with no network fills when the network is back. The seconds are those that `charttable_tick` gets, so a host that stops its ticks gets no new request.
+
 > [!WARNING]
-> `EMPTY` and `FAILED` are final for the life of the map. When a download fails because the network is down, do not answer. Keep the request, and answer it when the download works.
+> `EMPTY` is final for the life of the map. Do not give it for a download that failed.
 
 charttable does not tell the host when the view leaves a tile that it asked for. The answer is still useful: the map uses it when the view comes back.
 
@@ -185,7 +187,7 @@ The image has 32 × 32 pixels and the ratio 2, so it has 16 × 16 points on the 
 - An image is at most as wide as the atlas: the width of the sprite sheet, or 511 pixels in a map with no sprite.
 
 > [!WARNING]
-> Add an image in the callback, or when `charttable_idle` gives 1. During a build, `charttable_add_image` gives `CHARTTABLE_OK`, and the image never gets into the atlas.
+> Add an image in the callback, or at any time. An image that comes during a build goes into the atlas after the build, and the scene builds again.
 
 ## Give glyphs
 

@@ -87,7 +87,7 @@ When there is no diagnostic, look for these causes:
 | Fault | Cause | Fix |
 |---|---|---|
 | `charttable_attach_surface` gives `CHARTTABLE_ERR_UNSUPPORTED`. | The backend does not have this kind of surface. | Use a kind of your backend ([Draw in a window of your app](embed.md)). |
-| `charttable_attach_surface` gives 0, and `charttable_render` gives 0 for each frame. | The surface has no window. On Vulkan and D3D12, the window kind of some other platforms gives this result. | Use a kind of your backend, with a pointer that is not NULL. |
+| `charttable_attach_surface` gives 0, and `charttable_render` gives 0 for each frame. | The surface has no window, because the pointer is NULL. | Give the pointer of your window. |
 | `charttable_attach_surface` gives `CHARTTABLE_ERR_ARG`. | The width or the height is 0. | Attach when the window has a size. |
 | The map has the wrong size on a display with a high density. | The density was set before the attach, or not set. | Call `charttable_attach_surface`, then `charttable_set_pixel_density`, then `charttable_resize` with the size in points. |
 | `charttable_snapshot_rgba` gives `CHARTTABLE_ERR_ARG`. | The buffer is too small. | Give the width × the height × 4 bytes, in pixels. |

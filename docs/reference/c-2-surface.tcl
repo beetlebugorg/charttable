@@ -23,7 +23,7 @@ command charttable_attach_surface {
     returns {`CHARTTABLE_OK`, or a negative status.}
     status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
     status CHARTTABLE_ERR_ARG {A size is 0. The map keeps its surface.}
-    status CHARTTABLE_ERR_UNSUPPORTED {The backend of this library does not know the value of `kind`. The map keeps its surface. Vulkan and D3D12 know the window kinds of some other platforms: for these the call gives `CHARTTABLE_OK` and makes a surface with no window, and `charttable_render` gives 0.}
+    status CHARTTABLE_ERR_UNSUPPORTED {The backend of this library does not know the value of `kind`. The map keeps its surface.}
     status CHARTTABLE_ERR_SURFACE {The backend cannot make the surface: there is no GPU device or no driver, the pointer is not correct, or the backend cannot draw this kind. The map has no surface after it.}
     code c {
         /* An offscreen surface of 800 x 600 pixels. */

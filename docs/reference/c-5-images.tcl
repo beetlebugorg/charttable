@@ -193,8 +193,7 @@ command charttable_add_image {
     description {
         The image is for `icon-image` and `fill-pattern` of the style. It goes into the atlas of the sprite, and works with no sprite too. The scene builds again.
 
-        > [!WARNING]
-        > An image that you add while a scene builds has no effect. The call gives `CHARTTABLE_OK` and puts the image in a queue, but the library does not read that queue. Add an image in the function of `charttable_set_missing_image_callback`, before the first `charttable_tick`, or when `charttable_idle` gives 1.
+        The call never waits for a build in progress. It copies the image, and the image goes into the atlas at the first tick or frame after the build.
 
         An image must be narrower than the default sprite sheet, or than 512 pixels when the map has none. A replaced image keeps its place in memory until the next `charttable_set_sprite`.
     }

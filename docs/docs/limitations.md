@@ -66,14 +66,11 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed each of these faults. F
 | Fills and lines of the tile 0/0/0 can draw one world too far to the west. A new map has its camera at the position 0, 0 and the zoom 0, so it shows this fault ([Getting started](getting-started.md#change-the-map)). | Use the zoom 1 or higher, and a source with more levels. |
 | After `charttable_set_paint_property` gives 1, a later build can draw the old color again ([Styles](concepts/styles.md#change-a-style-that-is-on-the-screen)). | Use `charttable_set_layout_property`. |
 | `charttable_set_paint_property` gives 1 for `line-width` and `line-dasharray` on a line layer with one color, and the new value does not show. | Use `charttable_set_layout_property`. |
-| An image that `charttable_add_image` gets during a build is lost, and the call gives 0 ([`charttable_add_image`](https://beetlebug.org/charttable/reference/charttable_add_image/)). | Add the images before the first tick, or when `charttable_idle` gives 1. |
 | The missing-image callback gets no name while the map has no sprite and no image ([Give tiles, sprites, and glyphs](guides/resources.md)). | Add one image first. |
 | A layer with a `minzoom` above the largest `maxzoom` of the sources never draws ([The map and the scene](concepts/scene.md#the-area-and-the-zoom-of-a-scene)). | Give the layer a lower `minzoom`. |
-| The answers `CHARTTABLE_RESOURCE_EMPTY` and `CHARTTABLE_RESOURCE_FAILED` are final: the map does not ask for the tile again ([Give tiles, sprites, and glyphs](guides/resources.md#answer-a-request)). | Do not answer while the network is down. |
 | A feature does not draw when its `fill-color` or `line-color` fails or is null. The default color is not used ([Styles](concepts/styles.md#values-and-expressions)). | Give a second color, such as `["to-color", ["get", "color"], "#808080"]`. For a null value, `coalesce` also works. |
 | A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
 | The Zig package does not have the Vulkan headers, so a build with the Vulkan backend stops ([Use charttable in a Zig program](guides/zig.md#build-for-linux-and-android)). | Use a checkout, or the OpenGL ES backend. |
-| On Vulkan and D3D12, `charttable_attach_surface` gives 0 for the window kind of some other platforms, and makes a surface with no window ([Draw in a window of your app](guides/embed.md#attach-a-window)). | Use only the kinds of your backend. |
 
 ## Platforms
 

@@ -152,7 +152,7 @@ command charttable_resource_respond {
         | `CHARTTABLE_RESOURCE_EMPTY` | 1 | There is no such tile. |
         | `CHARTTABLE_RESOURCE_FAILED` | 2 | The host cannot get the tile. |
 
-        Each other value counts as `CHARTTABLE_RESOURCE_FAILED`, and so does a body of more than 32 MiB. The map keeps the answers 1 and 2 and does not ask again for that tile. To try again later, do not answer until you have the bytes.
+        Each other value counts as `CHARTTABLE_RESOURCE_FAILED`, and so does a body of more than 32 MiB. The map keeps the answer 1 and does not ask again for that tile. After the answer 2 it draws nothing there, and asks again while the view needs the tile: after 1 second, then after twice as long each time, up to 60 seconds. The seconds are those that `charttable_tick` gets as `dt_ms`.
 
         Any thread can call the function. A number that is unknown or that has an answer already has no effect. The tile decodes on a worker thread, and a later `charttable_tick` uses it.
     }

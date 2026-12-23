@@ -773,6 +773,8 @@ export fn charttable_add_image(
         self.pending_images.append(self.gpa, img) catch return ERR_MEMORY;
         return OK;
     }
+    // An older image of the same name must not come after this one.
+    flushPendingImages(self);
     return applyImage(self, std.mem.span(name), rgba[0 .. @as(usize, w) * h_px * 4], w, h_px, pixel_ratio);
 }
 
@@ -803,6 +805,7 @@ export fn charttable_remove_image(h: ?*anyopaque, name: [*:0]const u8) callconv(
     defer self.mu.unlock();
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
+    flushPendingImages(self);
     if (self.sprite) |*s| s.removeImage(std.mem.span(name));
 }
 
@@ -821,6 +824,7 @@ export fn charttable_add_sprite_sheet(
     defer self.mu.unlock();
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
+    flushPendingImages(self);
     if (self.sprite == null) {
         self.sprite = sprites.Sprite.initEmpty(self.gpa, 512) catch return ERR_MEMORY;
     }
@@ -845,6 +849,7 @@ export fn charttable_set_sprite(
     defer self.mu.unlock();
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
+    flushPendingImages(self);
     var loaded = sprites.Sprite.load(self.gpa, index_json[0..json_len], png_bytes[0..png_len]) catch
         return ERR_ARG;
     if (self.sprite) |*s| s.deinit();
@@ -999,6 +1004,7 @@ export fn charttable_tick(h: ?*anyopaque, dt_ms: f64) callconv(.c) c_int {
     defer self.mu.unlock();
     self.m.advance(dt_ms / 1000.0);
     _ = self.m.update() catch return ERR_MEMORY;
+    flushPendingImages(self);
     collectMissing(self);
     pumpResources(self);
     return OK;
@@ -1025,6 +1031,7 @@ export fn charttable_render(h: ?*anyopaque) callconv(.c) c_int {
     defer self.mu.unlock();
     const g = if (self.g) |*g| g else return ERR_SURFACE;
     _ = self.m.update() catch return ERR_MEMORY;
+    flushPendingImages(self);
     collectMissing(self);
     pumpResources(self);
     syncAtlases(self);
@@ -1050,6 +1057,7 @@ export fn charttable_render_gles(h: ?*anyopaque, target: ?*const GlesTarget) cal
         // A snapshot-only surface has its own context, not the host's.
         if (g.egl != null) return ERR_UNSUPPORTED;
         _ = self.m.update() catch return ERR_MEMORY;
+        flushPendingImages(self);
         collectMissing(self);
         pumpResources(self);
         syncAtlases(self);
@@ -1068,6 +1076,7 @@ export fn charttable_snapshot_rgba(h: ?*anyopaque, dst: [*]u8, len: usize) callc
     const need = @as(usize, g.width) * g.height * 4;
     if (len < need) return ERR_ARG;
     _ = self.m.update() catch return ERR_MEMORY;
+    flushPendingImages(self);
     collectMissing(self);
     syncAtlases(self);
     _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
@@ -1302,6 +1311,102 @@ const ResourceProbe = struct {
         charttable_resource_respond(map_handle, req_id, tile_bytes.ptr, tile_bytes.len, 0);
     }
 };
+
+/// Answers each request with an error while `down` is true.
+const NetworkProbe = struct {
+    var map_handle: ?*anyopaque = null;
+    var down = true;
+    var seen: usize = 0;
+
+    fn onResource(req_id: u64, _: [*:0]const u8, _: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+        seen += 1;
+        const tile = [_]u8{ 3 << 3 | 2, 12, 15 << 3 | 0, 2, 1 << 3 | 2, 5, 'a', 'r', 'e', 'a', 's', 5 << 3 | 0, 0x80, 0x20 };
+        charttable_resource_respond(map_handle, req_id, &tile, if (down) 0 else tile.len, if (down) 2 else 0);
+    }
+};
+
+test "capi: a tile that the host could not get comes when the network is back" {
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"remote": {"type": "vector", "tiles": ["https://x/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "f", "type": "fill", "source": "remote", "source-layer": "areas"}]}
+    ;
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    NetworkProbe.map_handle = h;
+    NetworkProbe.down = true;
+    NetworkProbe.seen = 0;
+    try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+    try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+    charttable_set_resource_provider(h, NetworkProbe.onResource, null);
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "remote"));
+    var v = View{ .lon = -76.4767, .lat = 38.9763, .zoom = 14 };
+    charttable_set_view(h, &v);
+
+    const cache = &handle(h).?.m.cache;
+    var spins: usize = 0;
+    while (spins < 2000 and charttable_idle(h) == 0) : (spins += 1) {
+        _ = charttable_tick(h, 0);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expectEqual(@as(c_int, 1), charttable_idle(h));
+    try testing.expect(NetworkProbe.seen > 0);
+    try testing.expectEqual(@as(usize, 0), cache.residentBytes());
+
+    NetworkProbe.down = false;
+    spins = 0;
+    while (spins < 200 and cache.residentBytes() == 0) : (spins += 1) {
+        _ = charttable_tick(h, 100);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expect(cache.residentBytes() > 0);
+}
+
+test "capi: an image that comes during a build is in the map after it" {
+    const old: [16]u8 = @splat(10);
+    const new: [16]u8 = @splat(200);
+    // The build ends in a tick, or in a call that waits for it.
+    for ([_]bool{ false, true }) |waits| {
+        const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+        defer charttable_close(h);
+        try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+        try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
+        try testing.expectEqual(OK, charttable_tick(h, 16));
+        try testing.expect(handle(h).?.m.buildInFlight());
+        try testing.expectEqual(OK, charttable_add_image(h, "buoy", &old, 2, 2, 1.0));
+        try testing.expectEqual(OK, charttable_add_image(h, "gone", &old, 2, 2, 1.0));
+        if (waits) {
+            charttable_remove_image(h, "gone");
+            try testing.expectEqual(OK, charttable_add_image(h, "buoy", &new, 2, 2, 1.0));
+        }
+        var spins: usize = 0;
+        while (spins < 2000 and (spins < 3 or charttable_idle(h) == 0)) : (spins += 1) {
+            try testing.expectEqual(OK, charttable_tick(h, 16));
+            @import("util/lock.zig").sleepMs(1);
+        }
+        const sprite = if (handle(h).?.sprite) |*s| s else return error.ImageLost;
+        try testing.expectEqual(!waits, sprite.lookup("gone") != null);
+        const cell = sprite.cell("buoy") orelse return error.ImageLost;
+        const at = (@as(usize, cell.y) * sprite.width + cell.x) * 4;
+        try testing.expectEqual(@as(u8, if (waits) 200 else 10), sprite.rgba[at]);
+    }
+}
+
+test "capi: a window kind of another backend is refused, and the surface stays" {
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    const had = charttable_attach_surface(h, 0, null, 64, 32) == OK;
+    var dummy: [2]usize = .{ 0, 0 };
+    var refused: usize = 0;
+    for ([_]c_int{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }) |kind| {
+        if (std.enums.fromInt(gpu.NativeKind, kind) != null) continue;
+        try testing.expectEqual(ERR_UNSUPPORTED, charttable_attach_surface(h, kind, &dummy, 64, 32));
+        refused += 1;
+    }
+    // No backend draws to a Metal layer and to a window of another system.
+    try testing.expect(refused >= 7);
+    try testing.expectEqual(had, handle(h).?.g != null);
+}
 
 test "capi: a provided source parks, then lands when the host answers" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

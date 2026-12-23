@@ -1132,6 +1132,7 @@ pub const Map = struct {
     /// Advance animation by `dt` seconds.
     pub fn advance(self: *Map, dt: f64) void {
         if (dt > 0) self.cam.tick(dt);
+        self.cache.advance(dt * 1000.0);
     }
 
     /// True while the host is still working the camera: an easing animation,
