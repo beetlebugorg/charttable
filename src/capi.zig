@@ -1993,3 +1993,25 @@ test "capi: the background draws with no tile and before the first build" {
     try t.snap();
     try testing.expectEqual([3]u8{ 0xc9, 0xed, 0xff }, t.at(10, 10));
 }
+
+test "capi: the default color draws for a color that is null or fails" {
+    const colors = [_][]const u8{ "[\"get\", \"none\"]", "[\"to-color\", [\"get\", \"none\"]]", "[\"get\", \"none\"]" };
+    for ([_][]const u8{ "fill", "line" }) |kind| for (colors, 0..) |c, i| {
+        var buf: [512]u8 = undefined;
+        const layers = try std.fmt.bufPrint(&buf, "{{\"id\": \"bg\", \"type\": \"background\", \"paint\": {{\"background-color\": \"#ffffff\"}}}}," ++
+            "{{\"id\": \"f\", \"type\": \"{s}\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {{\"{s}-color\": {s}{s}}}}}", .{
+            kind,                                              kind, if (i == 2) "[\"case\", [\"has\", \"x\"], \"#ff0000\", [\"get\", \"none\"]]" else c,
+            if (kind[0] == 'l') ", \"line-width\": 9" else "",
+        });
+        const t = try TestHost.open(layers, .{});
+        defer t.close();
+        t.tile = if (kind[0] == 'f')
+            try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096)
+        else
+            try TestTile.make(t.arena.allocator(), .line, &.{ .{ 0, 2048 }, .{ 4096, 2048 } });
+        t.view(90, 66.51326, 1);
+        try t.settle();
+        try t.snap();
+        try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(256, 256));
+    };
+}

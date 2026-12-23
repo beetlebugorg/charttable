@@ -169,7 +169,7 @@ fn evalPaintAt(
     const color_name: []const u8 = if (sl.kind == .fill) "fill-color" else "line-color";
     const opacity_name: []const u8 = if (sl.kind == .fill) "fill-opacity" else "line-opacity";
     const cv = evalProp(arena, resolveProp(sl, color_name) orelse return null, ctx, .null, errors);
-    var color = asColor(cv) orelse return null;
+    var color = colorOf(sl, color_name, cv) orelse return null;
     const ov = evalProp(arena, resolveProp(sl, opacity_name) orelse return null, ctx, .{ .number = 1 }, errors);
     color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
     return color;
@@ -265,7 +265,7 @@ fn refillSpans(
         const color_name: []const u8 = if (sl.kind == .fill) "fill-color" else "line-color";
         const opacity_name: []const u8 = if (sl.kind == .fill) "fill-opacity" else "line-opacity";
         const cv = evalProp(arena, resolveProp(sl, color_name) orelse continue, &ctx, .null, &errors);
-        var color = asColor(cv) orelse continue;
+        var color = colorOf(sl, color_name, cv) orelse continue;
         const ov = evalProp(arena, resolveProp(sl, opacity_name) orelse continue, &ctx, .{ .number = 1 }, &errors);
         color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
         const rgba = color.rgba8();
@@ -631,6 +631,15 @@ fn asColor(v: Value) ?Color {
     };
 }
 
+/// The color of a layer for one feature. A property that fails or is null has
+/// the default of the style spec, so the feature still draws. `v` is the
+/// result of the property `name`.
+fn colorOf(sl: *const styles.Layer, name: []const u8, v: Value) ?Color {
+    if (asColor(v)) |c| return c;
+    const p = properties.find(sl.kind, name) orelse return null;
+    return asColor(p.default);
+}
+
 fn asNum(v: Value, fallback: f64) f64 {
     return switch (v) {
         .number => |n| n,
@@ -819,7 +828,7 @@ pub fn buildSceneWithRasters(
             .background => {
                 if (resolveProp(sl, "background-color")) |pv| {
                     const v = evalProp(arena, pv, &ctx, .null, &out.eval_errors);
-                    if (asColor(v)) |c| {
+                    if (colorOf(sl, "background-color", v)) |c| {
                         out.background = c;
                         out.background_set = true;
                     }
@@ -1045,7 +1054,7 @@ pub fn buildSceneWithRasters(
                         } else {
                             const fields = MvtFields{ .layer = tl, .feature = f };
                             const cv = runProp(arena, &progs.color, &fields, view.zoom, sl, "fill-color", &ctx, .null, &out.eval_errors);
-                            color = asColor(cv) orelse continue;
+                            color = colorOf(sl, "fill-color", cv) orelse continue;
                             const ov = runProp(arena, &progs.opacity, &fields, view.zoom, sl, "fill-opacity", &ctx, .{ .number = 1 }, &out.eval_errors);
                             color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
                         }
@@ -1056,7 +1065,7 @@ pub fn buildSceneWithRasters(
                     .line => {
                         const fields = MvtFields{ .layer = tl, .feature = f };
                         const cv = runProp(arena, &progs.color, &fields, view.zoom, sl, "line-color", &ctx, .null, &out.eval_errors);
-                        color = asColor(cv) orelse continue;
+                        color = colorOf(sl, "line-color", cv) orelse continue;
                         const ov = runProp(arena, &progs.opacity, &fields, view.zoom, sl, "line-opacity", &ctx, .{ .number = 1 }, &out.eval_errors);
                         color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
                         const wv = runProp(arena, &progs.width, &fields, view.zoom, sl, "line-width", &ctx, .{ .number = 1 }, &out.eval_errors);

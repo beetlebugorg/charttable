@@ -273,7 +273,7 @@ fn evalProperty(a: Allocator, sl: *const styles.Layer, name: []const u8, ctx: *e
     const prop = properties.find(sl.kind, name);
     if (prop != null and prop.?.value_type == .color) {
         v = switch (v) {
-            .string => |s| if (color_mod.parse(s)) |c| .{ .color = c } else .null,
+            .string => |s| if (color_mod.parse(s)) |c| .{ .color = c } else default,
             else => v,
         };
     }

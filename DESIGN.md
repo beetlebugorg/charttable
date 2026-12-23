@@ -81,7 +81,7 @@ There are two ways to run it:
 
 The two must give the same value. The conformance test runs both on each fixture and fails on a difference.
 
-An expression that fails for a feature gives the default of the property, and never stops the build. The color of a fill or a line is different: when it fails or gives null, the feature does not draw.
+An expression that fails for a feature gives the default of the property, and never stops the build. A null value gives the default too.
 
 ## Tiles
 

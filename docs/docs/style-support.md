@@ -102,7 +102,7 @@ The column "Feature" tells if the value can depend on the data of a feature. In 
 
 | Property | Support | Feature |
 |---|---|---|
-| `fill-color` | Yes. A feature whose color fails or is null does not draw. | Yes |
+| `fill-color` | Yes | Yes |
 | `fill-opacity` | Yes for a color. No effect with `fill-pattern`. | Yes |
 | `fill-pattern` | Yes. A name with no image draws no fill. | Yes |
 | `fill-sort-key` | Yes, inside one tile | Yes |
@@ -115,7 +115,7 @@ To draw an outline, add a `line` layer on the same source layer.
 
 | Property | Support | Feature |
 |---|---|---|
-| `line-color` | Yes. A feature whose color fails or is null does not draw. | Yes |
+| `line-color` | Yes | Yes |
 | `line-opacity`, `line-width` | Yes | Yes |
 | `line-dasharray` | Yes | Yes |
 | `line-cap`, `line-join` | Yes | Yes |
@@ -187,7 +187,7 @@ These rules of the text differ from the spec, and give no diagnostic:
 
 ## Expressions
 
-The parser compares the types when it reads the style. An expression that it cannot read is skipped, and the property gets its default. An expression that fails on one feature gives the default for that feature, with no diagnostic. When `fill-color` or `line-color` fails or is null, the feature does not draw.
+The parser compares the types when it reads the style. An expression that it cannot read is skipped, and the property gets its default. An expression that fails on one feature gives the default for that feature, with no diagnostic. A `fill-color` or a `line-color` that is null gives the default too: black.
 
 | Group | Operators |
 |---|---|

@@ -72,7 +72,7 @@ A property has a constant value or an expression. An expression can use the zoom
 | Feature | `["get", "color"]` | One time for each feature, at the build. |
 | Zoom and feature | An interpolation between two `get` values | For each feature at two zoom levels. For a fill or line color, the shader mixes the two values in each frame. |
 
-An expression that fails for a feature gives the default value of the property. `fill-color` and `line-color` are different: when one of them fails or is null, the feature does not draw.
+An expression that fails or gives null for a feature gives the default value of the property. For `fill-color` and `line-color` that is black, so a feature with no color is on the map.
 
 ## Change a style that is on the screen
 
