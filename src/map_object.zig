@@ -987,8 +987,13 @@ pub const Map = struct {
         return false;
     }
 
-    /// The zoom a scene is built for: QUANTIZED, and clamped to the deepest
-    /// zoom any bound source serves.
+    /// The zoom a scene is built for: QUANTIZED.
+    ///
+    /// It is not limited to the zooms of the sources. Above the deepest one,
+    /// each source gives its deepest tiles (visibleTilesAt), and the filters,
+    /// the zoom range of each layer, and the expressions still follow the
+    /// camera. Only the dashes and the label spacing have a limit
+    /// (detailZoom).
     ///
     /// While the camera eases OUTWARD this is the target, not where the camera
     /// is now. A build takes longer than a quantum of a real gesture and only
@@ -1009,19 +1014,21 @@ pub const Map = struct {
     /// the quantum changes, and that is exactly when the cached geometry
     /// really has gone stale. 1/4 of a zoom holds dash periods and line
     /// widths within 2^(1/8) = 9% of true.
-    /// A zoom quantized to the build quantum and capped by the deepest source.
-    ///
-    /// Capped by the DEEPEST source, not the shallowest. Each source already
-    /// picks its own tile level inside its own band (see visibleTilesAt), so a
-    /// style whose overlay stops at z8 must not pin the whole map to z8 --
-    /// which is what taking the minimum did, and what a real MapLibre style
-    /// with a low-zoom overlay source hits immediately.
     fn quantizedZoom(self: *const Map, zoom: f64) f64 {
-        var maxz: f64 = 0;
-        for (self.cache.sources.items) |s| maxz = @max(maxz, @as(f64, @floatFromInt(s.maxzoom)));
-        if (self.cache.sources.items.len == 0) maxz = 24;
         const q = self.opts.zoom_quantum;
-        return @min(@round(zoom / q) * q, maxz);
+        return @round(zoom / q) * q;
+    }
+
+    /// How far above the deepest source dashes and line labels keep their
+    /// size on the screen. 4 levels are at most 16 times the dashes of a line
+    /// in one tile, and such a view has only a few tiles.
+    const DETAIL_LEVELS: f64 = 4;
+
+    fn detailZoom(self: *const Map) f64 {
+        if (self.cache.sources.items.len == 0) return std.math.inf(f64);
+        var maxz: u8 = 0;
+        for (self.cache.sources.items) |s| maxz = @max(maxz, s.maxzoom);
+        return @as(f64, @floatFromInt(maxz)) + DETAIL_LEVELS;
     }
 
     pub fn buildZoom(self: *const Map) f64 {
@@ -1389,6 +1396,7 @@ pub const Map = struct {
             .zoom = zoom,
             .origin = .{ .x = rect.x0, .y = rect.y0 },
             .layers = .tile_local,
+            .detail_zoom = self.detailZoom(),
             .size_scale = self.size_scale,
             .progs = self.progCache(),
         }, self.assets);
@@ -1910,6 +1918,7 @@ pub const Map = struct {
                 .zoom = zoom,
                 .origin = origin,
                 .layers = .global,
+                .detail_zoom = self.detailZoom(),
                 .size_scale = self.size_scale,
                 .progs = self.progCache(),
             }, self.assets),
@@ -2217,12 +2226,39 @@ test "Map: a zoom inside the band holds the scene; a big one rebuilds" {
     try testing.expect(m.needsRebuild());
     try settle(&m);
     try testing.expect(m.rebuilds > rebuilds);
-    // The build clamps to the source's deepest zoom, so an overscaled view
-    // keeps asking for the tiles that exist.
+    // Above the source's deepest zoom the layers follow the camera, and an
+    // overscaled view keeps asking for the tiles that exist.
     m.cam.zoom = 18;
     m.cam.setTarget();
     try settle(&m);
-    try testing.expectEqual(@as(f64, 14), m.buildTargetZoom());
+    try testing.expectEqual(@as(f64, 18), m.buildTargetZoom());
+    try testing.expect(m.resident.items.len > 0);
+    for (m.resident.items) |k| try testing.expectEqual(@as(u5, 14), @as(caches.Key, @bitCast(k)).z);
+}
+
+test "Map: the dashes of a line have a limit far above the zoom of the data" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"chart": {"type": "vector", "tiles": ["x/{z}/{x}/{y}"]}},
+        \\ "layers": [{"id": "edges", "type": "line", "source": "chart", "source-layer": "areas",
+        \\   "paint": {"line-width": 2, "line-dasharray": [4, 4]}}]}
+    ;
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(style);
+    _ = try m.bindSource("chart", stub.source(14));
+    m.setViewport(256, 256);
+    m.setView(-76.4767, 38.9763, 18);
+    try settle(&m);
+    const tiles = m.resident.items.len;
+    const at_18 = m.scene().?.vertices.len / tiles;
+    m.setView(-76.4767, 38.9763, 24);
+    try settle(&m);
+    try testing.expectEqual(at_18, m.scene().?.vertices.len / m.resident.items.len);
 }
 
 test "Map: a zoom-curve line width re-brackets on an integer crossing; a flat one does not" {
@@ -2562,9 +2598,9 @@ test "Map: a zoom-only color refills stream B without re-laying-out" {
     const paint_gen = m.paint_generation;
     const verts = b.vertices.len;
 
-    // Zoom a little, still well inside the coverage box and inside
-    // ZOOM_REBUILD. The color must move; nothing else may.
-    m.cam.zoom = 14.5;
+    // Zoom a little, still well inside the coverage box and inside one step
+    // of the build zoom. The color must move; nothing else may.
+    m.cam.zoom = 14.1;
     m.cam.setTarget();
     const tick = try m.update();
     try testing.expect(tick.paint_refilled);

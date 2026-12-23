@@ -559,6 +559,11 @@ pub const View = struct {
     /// 1 and a scaled-up chart collides as if everything were small, so
     /// every label survives and they pile on top of each other.
     size_scale: f32 = 1,
+    /// The zoom of the pixels that dashes and the spacing of line labels are
+    /// measured in, when it is below `zoom`. Their number doubles with each
+    /// level, and a build cuts them over the full tile. Far above the zoom
+    /// of its data, one tile would get thousands of them for each line.
+    detail_zoom: f64 = std.math.inf(f64),
     /// Run the compiled expression tier (style/compile.zig) for the
     /// properties it can claim, falling back to the interpreter for the
     /// rest. Turning it OFF must not change a single pixel; that is what
@@ -948,8 +953,8 @@ pub fn buildSceneWithRasters(
             const tile_quads_first: u32 = @intCast(quads.items.len);
             var text_scratch: std.ArrayList(types.Quad) = .empty;
             var text_paint_scratch: std.ArrayList(types.PaintVertex) = .empty;
-            // Reference px per world unit at the view zoom (dash cutting).
-            const px_per_unit = 512.0 * std.math.pow(f64, 2.0, view.zoom);
+            // Reference px per world unit (dash cutting, label spacing).
+            const px_per_unit = 512.0 * std.math.pow(f64, 2.0, @min(view.zoom, view.detail_zoom));
 
             const first_index: u32 = @intCast(indices.items.len);
             const first_paint: u32 = @intCast(paint.items.len);

@@ -70,8 +70,8 @@ A scene covers more than the view: 1.25 times its width and its height, with the
 
 The build zoom is the zoom of the camera, rounded to a quarter of a level. The build evaluates the expressions with `zoom`, the layer ranges `minzoom` and `maxzoom`, and the places of the symbols at the build zoom.
 
-> [!WARNING]
-> The build zoom is never higher than the largest maxzoom of the sources of the map. When the deepest source ends at zoom 14, a layer with `minzoom` 15 never draws.
+> [!NOTE]
+> Above the largest maxzoom of the sources, the map draws its deepest tiles larger, and the build zoom follows the camera. Dashes and the spacing of labels on lines keep their size for 4 more levels. Then they get larger with the map.
 
 ## When the map makes a new scene
 

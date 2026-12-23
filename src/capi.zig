@@ -2015,3 +2015,18 @@ test "capi: the default color draws for a color that is null or fails" {
         try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(256, 256));
     };
 }
+
+test "capi: a layer with a minzoom above the maxzoom of the source draws" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"f\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"minzoom\": 16, \"paint\": {\"fill-color\": \"#00ff00\"}}", .{});
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 4096, 4096);
+    t.view(10, 10, 15);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(256, 256));
+    t.view(10, 10, 17);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(256, 256));
+}

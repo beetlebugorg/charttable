@@ -60,7 +60,7 @@ The order of the drawing is the order of the layers, then the sort key of the la
 ## When a build runs
 
 - A scene covers 1.25 times the view in each direction. A pan inside it needs no build.
-- The build zoom has steps of 0.25, and its limit is the highest `maxzoom` of the sources. A filter, a `minzoom`, a `maxzoom`, and the expressions of a layout see the build zoom. So a layer appears at the nearest step, and a layer with a `minzoom` above that limit never draws.
+- The build zoom has steps of 0.25. A filter, a `minzoom`, a `maxzoom`, and the expressions of a layout see the build zoom, so a layer appears at the nearest step. Above the deepest source, the map uses its deepest tiles, and the build zoom still follows the camera. The dashes and the spacing of line labels follow it for 4 levels more, and then they get larger with the map: one tile would have too many of them.
 - During a zoom gesture, a build runs only after a drift of one full zoom level, or when a value for an integer zoom is out of range. The scene still draws between these builds, because a zoom is a new matrix.
 - A build runs on its own thread. Without a thread, it runs on the thread of the caller.
 - With a scene on the screen, a new build waits until each of its tiles has an answer. After 45 updates it starts when half of them have one. An empty tile and a failed tile are answers.

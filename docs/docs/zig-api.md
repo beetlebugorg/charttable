@@ -119,7 +119,7 @@ A host that draws does these steps for each frame:
 | `waitForBuild` | Waits for the build and puts its scene in use. |
 | `buildingScene` | Is true while there is no full scene. It ignores the tiles that load. |
 | `needsRebuild` | Is true when the view left the area or the zoom of the scene. |
-| `buildZoom` | Gives the zoom of the next build: the camera zoom in steps of `Options.zoom_quantum`, at most the largest `maxzoom` of the sources. |
+| `buildZoom` | Gives the zoom of the next build: the camera zoom in steps of `Options.zoom_quantum`. |
 | `buildTargetZoom` | Is the old name of `buildZoom`. |
 | `frameStale` | Is true when the camera or the scene is different from the last `markDrawn`. It ignores the work that waits. |
 | `drawnView`, `markDrawnAs` | Are `markDrawn` in two steps, for a host that presents without its lock: get the view before the frame, and give it back after the frame. |

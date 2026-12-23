@@ -35,7 +35,7 @@ A view across the antimeridian (longitude 180) asks for the tiles of both sides.
 
 For each source that the style names, the map uses the tiles that cover the area of the scene, which has 1.25 times the size of the view. The zoom of the tiles is the build zoom, rounded to a full level, inside the zoom range of the source.
 
-- **Above the range.** The map draws the tiles of the maxzoom larger. A source with maxzoom 14 also draws at zoom 17. The layers of the style stay at the build zoom 14, as [The map and the scene](scene.md) explains.
+- **Above the range.** The map draws the tiles of the maxzoom larger. A source with maxzoom 14 also draws at zoom 17. The layers of the style follow the camera to zoom 17 ([The map and the scene](scene.md)).
 - **Below the range, tiles from the host.** The map asks for the tiles of the minzoom, and these can be many. Set `minzoom` in the options only when the lower tiles do not exist.
 - **Below the range, an archive.** The map asks for the lower tiles, the archive has none, and the source draws nothing there.
 - **Raster tiles with 256 pixels.** With `"tileSize": 256`, the map uses tiles that are one level deeper, so that the picture is as sharp as with 512 pixels.

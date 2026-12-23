@@ -59,7 +59,7 @@ When there is no diagnostic, look for these causes:
 - **The filter compares two strings.** `["==", "class", "park"]` is always false. Write `["==", ["get", "class"], "park"]`.
 - **The source has no tiles.** The style names a source, but the host did not add it. Call `charttable_add_source_pmtiles` or `charttable_add_source_provided` with the exact name of the style.
 - **The name of the source layer is wrong.** `source-layer` must be the name of a layer in the tile.
-- **The zoom is outside the layer.** A layer does not draw below its `minzoom`, or at its `maxzoom` and above. It also never draws when its `minzoom` is above the largest `maxzoom` of the sources.
+- **The zoom is outside the layer.** A layer does not draw below its `minzoom`, or at its `maxzoom` and above.
 - **The geometry has another type.** A fill layer draws polygons only. A symbol layer with the placement `point` draws points only.
 
 ## The map is empty
