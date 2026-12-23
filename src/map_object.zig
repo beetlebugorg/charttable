@@ -560,6 +560,7 @@ pub const Map = struct {
         name: []const u8,
         json_value: std.json.Value,
     ) !void {
+        self.waitForBuild(); // the worker reads this style
         const style = if (self.style) |*s| s else return error.NoStyle;
         try style.setProperty(layer_id, name, json_value);
         self.style_generation += 1;
@@ -3701,4 +3702,19 @@ test "Map: a deferred batch drains in a few rebuilds, not one per pair of tiles"
     // put this at resident/2 and climbing with the viewport; draining puts it
     // in single figures.
     try testing.expect(m.rebuilds < m.resident.items.len / 2);
+}
+
+test "Map: setLayoutProperty waits for the build that reads the style" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 1 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(14));
+    m.setViewport(512, 512);
+    while (!m.building) _ = try m.update();
+    try m.setLayoutProperty("areas", "visibility", .{ .string = "none" });
+    try testing.expect(!m.building);
 }
