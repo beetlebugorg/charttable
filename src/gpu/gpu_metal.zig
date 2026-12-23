@@ -235,8 +235,11 @@ pub const Gpu = struct {
             self.host_pt_h = @floatFromInt(height_pts);
             return;
         }
-        self.width = width_pts;
-        self.height = height_pts;
+        // No layer gives the pixels, so they are the points times the density
+        // that the host declared, as in gpu_vk.zig.
+        const d = self.pixel_density;
+        self.width = @intFromFloat(@round(@as(f32, @floatFromInt(width_pts)) * d));
+        self.height = @intFromFloat(@round(@as(f32, @floatFromInt(height_pts)) * d));
     }
 
     // ---- atlas textures ------------------------------------------------------
@@ -983,6 +986,22 @@ test "metal offscreen: a shared texture has the frame and outlives its Gpu objec
 // map-aligned symbol's offsets by (rot_sin, rot_cos) and leaves a
 // viewport-aligned one alone — the paired layers tile57 emits (point_symbols
 // viewport-aligned, point_symbols-north map-aligned) rely on exactly this.
+test "metal offscreen: a resize is in points, and the frame has the density of the host" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var g = try Gpu.init(.{ .width = 100, .height = 70 });
+    defer g.deinit();
+    g.setPixelDensity(2);
+    g.resize(100, 70);
+    try std.testing.expectEqual([2]u32{ 200, 140 }, [2]u32{ g.width, g.height });
+    // The texture for the renderer of a host has these pixels too.
+    var t = try g.createShared();
+    defer g.destroyShared(&t);
+    try std.testing.expectEqual([2]u32{ 200, 140 }, [2]u32{ t.width, t.height });
+    g.setPixelDensity(1.5);
+    g.resize(101, 70);
+    try std.testing.expectEqual([2]u32{ 152, 105 }, [2]u32{ g.width, g.height });
+}
+
 test "metal offscreen: a rotated view turns map-aligned offsets only" {
     if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
     const alloc = std.testing.allocator;
