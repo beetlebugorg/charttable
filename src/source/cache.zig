@@ -370,7 +370,10 @@ pub const PmtilesLibrary = struct {
                 }
             }.lt);
             for (list) |e| {
-                const bytes = e.reader.getTile(gpa, id.z, id.x, id.y) catch continue;
+                // An archive that has the tile and cannot give it fails the
+                // tile. The next archive has less detail, or nothing, and
+                // the map would draw that with no sign of the loss.
+                const bytes = e.reader.getTile(gpa, id.z, id.x, id.y) catch return .failed;
                 if (bytes) |b| {
                     if (b.len > 0) return .{ .bytes = b };
                     gpa.free(b);
@@ -994,4 +997,28 @@ test "Encoding follows the source's spec hint" {
     try testing.expectEqual(Encoding.mvt, Encoding.parse("mvt"));
     try testing.expectEqual(Encoding.mlt, Encoding.parse("mlt"));
     try testing.expectEqual(Encoding.mvt, Encoding.parse("something else"));
+}
+
+test "library: a damaged tile of an archive fails, and a tile that is not there is empty" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good = try emptyLayerTile(a, "areas");
+    const bytes = try pmtiles.fixture.build(a, &.{.{ .z = 1, .x = 0, .y = 0, .payload = good }}, .{ .tile_comp = .gzip });
+    var reader = try pmtiles.Reader.init(testing.allocator, bytes);
+    defer reader.deinit();
+    reader.header.min_lon_e7 = -1800000000;
+    reader.header.max_lon_e7 = 1800000000;
+    reader.header.min_lat_e7 = -850000000;
+    reader.header.max_lat_e7 = 850000000;
+    var lib = PmtilesLibrary.init(testing.allocator);
+    defer lib.deinit();
+    try lib.add(&reader);
+    const src = lib.source();
+    try testing.expect(src.fetch(src.ptr, a, .{ .z = 1, .x = 0, .y = 0 }) == .bytes);
+    try testing.expect(src.fetch(src.ptr, a, .{ .z = 1, .x = 1, .y = 0 }) == .empty);
+    // The tile is the last part of the file. Its gzip header is now wrong.
+    const at: usize = @intCast(reader.header.tile_data_offset);
+    bytes[at] = 0;
+    try testing.expect(src.fetch(src.ptr, a, .{ .z = 1, .x = 0, .y = 0 }) == .failed);
 }

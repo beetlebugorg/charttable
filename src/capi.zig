@@ -1086,6 +1086,14 @@ export fn charttable_pending_tiles(h: ?*anyopaque) callconv(.c) u32 {
     return @intCast(self.m.pendingWanted());
 }
 
+/// How many tiles of this view failed. The map has a mark at the place of
+/// each one.
+export fn charttable_failed_tiles(h: ?*anyopaque) callconv(.c) u32 {
+    const self = locked(h) orelse return 0;
+    defer self.mu.unlock();
+    return @intCast(self.m.failedWanted());
+}
+
 /// What the style draws at lon/lat, as a JSON array of hits in drawing
 /// order (query.zig). Returns the hit count, or a negative error. The JSON is
 /// borrowed until the next call of this function.
@@ -1274,6 +1282,7 @@ test "capi: every entry point is null-safe" {
     try testing.expectEqual(@as(c_int, 0), charttable_needs_redraw(null));
     try testing.expectEqual(@as(c_int, 0), charttable_idle(null));
     try testing.expectEqual(@as(u32, 0), charttable_pending_tiles(null));
+    try testing.expectEqual(@as(u32, 0), charttable_failed_tiles(null));
     try testing.expect(charttable_style_diagnostics(null, null) == null);
     charttable_close(null);
     charttable_pan(null, 1, 1);
@@ -1769,4 +1778,176 @@ test "capi: the ninth source is refused, not aliased onto the first" {
     // no new slot.
     try testing.expectEqual(OK, charttable_add_source_provided(h, "s0"));
     try testing.expectEqual(OK, charttable_tick(h, 16));
+}
+
+// ---- whole maps, from the style to the pixels ------------------------------
+
+/// A host with one provided source, "s". It answers each ask from inside the
+/// callback, with the bytes or the status of the test.
+const TestHost = struct {
+    h: *anyopaque,
+    arena: std.heap.ArenaAllocator,
+    tile: []const u8 = &.{},
+    status: c_int = 0,
+    asks: usize = 0,
+    missing: std.ArrayListUnmanaged([]const u8) = .empty,
+    w: u32 = 0,
+    px: []u8 = &.{},
+
+    const Opts = struct { w: u32 = 512, h: u32 = 512, maxzoom: u8 = 14 };
+
+    /// `layers` is the inside of the style's `layers` array.
+    fn open(layers: []const u8, o: Opts) !*TestHost {
+        const self = try testing.allocator.create(TestHost);
+        errdefer testing.allocator.destroy(self);
+        self.* = .{
+            .h = charttable_open(&.{ .workers = 2 }) orelse return error.OpenFailed,
+            .arena = std.heap.ArenaAllocator.init(testing.allocator),
+        };
+        errdefer self.close();
+        const a = self.arena.allocator();
+        const style = try std.fmt.allocPrint(a,
+            \\{{"version": 8,
+            \\ "sources": {{"s": {{"type": "vector", "tiles": ["x/{{z}}/{{x}}/{{y}}"], "maxzoom": {d}}}}},
+            \\ "layers": [{s}]}}
+        , .{ o.maxzoom, layers });
+        if (gpu.renders and charttable_attach_surface(self.h, 0, null, o.w, o.h) != OK) return error.SkipZigTest;
+        try testing.expectEqual(OK, charttable_resize(self.h, o.w, o.h));
+        try testing.expectEqual(OK, charttable_set_style_json(self.h, style.ptr, style.len));
+        charttable_set_resource_provider(self.h, onResource, self);
+        charttable_set_missing_image_callback(self.h, onMissing, self);
+        try testing.expectEqual(OK, charttable_add_source_provided(self.h, "s"));
+        self.w = o.w;
+        self.px = try a.alloc(u8, @as(usize, o.w) * o.h * 4);
+        return self;
+    }
+
+    fn close(self: *TestHost) void {
+        charttable_close(self.h);
+        self.arena.deinit();
+        testing.allocator.destroy(self);
+    }
+
+    fn onResource(req_id: u64, source: [*:0]const u8, z: u32, x: u32, y: u32, user: ?*anyopaque) callconv(.c) void {
+        _ = .{ source, z, x, y };
+        const self: *TestHost = @ptrCast(@alignCast(user.?));
+        self.asks += 1;
+        charttable_resource_respond(self.h, req_id, self.tile.ptr, self.tile.len, self.status);
+    }
+
+    fn onMissing(name: [*:0]const u8, user: ?*anyopaque) callconv(.c) void {
+        const self: *TestHost = @ptrCast(@alignCast(user.?));
+        const a = self.arena.allocator();
+        self.missing.append(a, a.dupe(u8, std.mem.span(name)) catch return) catch {};
+    }
+
+    fn view(self: *TestHost, lon: f64, lat: f64, zoom: f64) void {
+        const v = View{ .lon = lon, .lat = lat, .zoom = zoom };
+        charttable_set_view(self.h, &v);
+    }
+
+    fn settle(self: *TestHost) !void {
+        for (0..5000) |_| {
+            try testing.expectEqual(OK, charttable_tick(self.h, 16));
+            if (charttable_idle(self.h) == 1) return;
+            @import("util/lock.zig").sleepMs(1);
+        }
+        return error.NeverSettled;
+    }
+
+    fn snap(self: *TestHost) !void {
+        if (!gpu.renders) return error.SkipZigTest;
+        try testing.expectEqual(OK, charttable_snapshot_rgba(self.h, self.px.ptr, self.px.len));
+    }
+
+    fn at(self: *const TestHost, x: usize, y: usize) [3]u8 {
+        return self.px[(y * self.w + x) * 4 ..][0..3].*;
+    }
+
+    fn setPaint(self: *TestHost, layer: [*:0]const u8, name: [*:0]const u8, json: []const u8) c_int {
+        return charttable_set_paint_property(self.h, layer, name, json.ptr, json.len);
+    }
+};
+
+/// A tile with one layer, "a", of 4096 units and one feature.
+const TestTile = struct {
+    fn varint(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), v: u64) !void {
+        var n = v;
+        while (n >= 0x80) : (n >>= 7) try out.append(a, @intCast((n & 0x7F) | 0x80));
+        try out.append(a, @intCast(n));
+    }
+
+    fn field(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), num: u8, bytes: []const u8) !void {
+        try varint(a, out, num << 3 | 2);
+        try varint(a, out, bytes.len);
+        try out.appendSlice(a, bytes);
+    }
+
+    const Geom = enum(u8) { point = 1, line = 2, polygon = 3 };
+
+    /// `pts` is one point, one line, or one ring with no closing point.
+    fn make(a: std.mem.Allocator, kind: Geom, pts: []const [2]i32) ![]const u8 {
+        var geom: std.ArrayListUnmanaged(u8) = .empty;
+        var at = [2]i32{ 0, 0 };
+        for (pts, 0..) |p, i| {
+            if (i == 0) try varint(a, &geom, 1 << 3 | 1);
+            if (i == 1) try varint(a, &geom, (pts.len - 1) << 3 | 2);
+            for (p, &at) |v, *c| {
+                const d: i64 = v - c.*;
+                try varint(a, &geom, @bitCast((d << 1) ^ (d >> 63)));
+                c.* = v;
+            }
+        }
+        if (kind == .polygon) try varint(a, &geom, 1 << 3 | 7);
+
+        var feature: std.ArrayListUnmanaged(u8) = .empty;
+        try feature.appendSlice(a, &.{ 3 << 3, @backingInt(kind) });
+        try field(a, &feature, 4, geom.items);
+        var layer: std.ArrayListUnmanaged(u8) = .empty;
+        try layer.appendSlice(a, &.{ 15 << 3, 2, 5 << 3, 0x80, 0x20 });
+        try field(a, &layer, 1, "a");
+        try field(a, &layer, 2, feature.items);
+        var tile: std.ArrayListUnmanaged(u8) = .empty;
+        try field(a, &tile, 3, layer.items);
+        return tile.items;
+    }
+
+    fn rect(a: std.mem.Allocator, x0: i32, y0: i32, x1: i32, y1: i32) ![]const u8 {
+        return make(a, .polygon, &.{ .{ x0, y0 }, .{ x1, y0 }, .{ x1, y1 }, .{ x0, y1 } });
+    }
+};
+
+const black_bg = "{\"id\": \"bg\", \"type\": \"background\", \"paint\": {\"background-color\": \"#000000\"}},";
+const green_fill = black_bg ++
+    "{\"id\": \"f\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-color\": \"#00ff00\"}}";
+
+test "capi: a tile that does not decode has a mark and a count" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    t.view(10, 10, 4);
+    // An empty tile is empty water. It has no mark.
+    t.status = 1;
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual(@as(u32, 0), charttable_failed_tiles(t.h));
+    const px: []const u32 = @alignCast(std.mem.bytesAsSlice(u32, t.px));
+    try testing.expect(std.mem.allEqual(u32, px, px[0]));
+
+    for ([_][]const u8{ "<html>login</html>", "\x78\x01", "\x1a\x7f\x0a" }) |bad| {
+        const b = try TestHost.open(green_fill, .{});
+        defer b.close();
+        b.view(10, 10, 4);
+        b.tile = bad;
+        try b.settle();
+        try testing.expect(charttable_failed_tiles(b.h) > 0);
+        try b.snap();
+        // Each square of 64 pixels has a part of the mark.
+        for (0..8) |gy| for (0..8) |gx| {
+            var marked: usize = 0;
+            for (0..64) |y| for (0..64) |x| {
+                marked += @intFromBool(!std.mem.eql(u8, &b.at(gx * 64 + x, gy * 64 + y), &.{ 0, 0, 0 }));
+            };
+            try testing.expect(marked > 200);
+        };
+    }
 }

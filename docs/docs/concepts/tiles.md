@@ -57,7 +57,8 @@ During a zoom, the map also asks for the tiles of the zoom that the camera moves
 
 - **loading**: the map waits for an answer. A host can answer late. The tile stays in this state until the host answers.
 - **ready**: the decoded tile is in the cache.
-- **empty** and **failed**: the tile has its answer, and it draws nothing.
+- **empty**: the source has no data there. The tile draws nothing.
+- **failed**: the source could not give the tile, or the bytes do not decode. The map draws a hatch over the area of the tile, on top of all layers, so that missing data does not look like an area with no features. [`charttable_failed_tiles`](https://beetlebug.org/charttable/reference/charttable_failed_tiles/) gives the number of these tiles.
 
 > [!WARNING]
 > The map never asks again for a tile that is empty or failed. A new style or a second bind of the source does not change this. A host that lost its network connection should keep the request, and answer it when the tile is there. Only a new map asks for each tile again.

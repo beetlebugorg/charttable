@@ -1435,6 +1435,55 @@ fn layoutRasterLayer(
     }
 }
 
+/// The mark of a tile that failed: a hatch over the bounds of the tile, on
+/// top of each layer. Without it the tile shows the background, and that is
+/// the picture of a tile with no features: on a chart, open water.
+///
+/// Each stroke has a dark half and a light half, so it shows on each color.
+/// The rest of the cell is transparent: another source can have data there.
+/// The cell repeats in screen pixels, so the marks of two tiles join.
+///
+/// `rects` has the bounds of each tile, (x0, y0, x1, y1) in the frame of the
+/// scene.
+pub fn failedTileMarks(arena: std.mem.Allocator, rects: []const [4]f32) !Built {
+    const n = failed_mark_px;
+    const cell = try arena.alloc([4]u8, n * n);
+    for (cell, 0..) |*px, i| px.* = switch ((i % n + i / n) % n) {
+        0, 1 => .{ 40, 40, 40, 255 },
+        2, 3 => .{ 255, 255, 255, 255 },
+        else => .{ 0, 0, 0, 0 },
+    };
+    const patterns = try arena.alloc(types.PatternCell, 1);
+    patterns[0] = .{ .w = n, .h = n, .rgba = std.mem.sliceAsBytes(cell) };
+
+    const verts = try arena.alloc(types.Vertex, rects.len * 4);
+    const paint = try arena.alloc(types.PaintVertex, verts.len);
+    const indices = try arena.alloc(u32, rects.len * 6);
+    const ranges = try arena.alloc(types.Range, rects.len);
+    @memset(paint, .{ .color = .{ 255, 255, 255, 255 } });
+    for (rects, ranges, 0..) |r, *range, i| {
+        for ([4][2]f32{ .{ r[0], r[1] }, .{ r[2], r[1] }, .{ r[2], r[3] }, .{ r[0], r[3] } }, verts[i * 4 ..][0..4]) |c, *v| {
+            v.* = .{ .x = c[0], .y = c[1], .ox = 0, .oy = 0, .zmin = types.ZMIN_ALL, .zmax = types.ZMAX_ALL, .flags = 0, .depth = failed_mark_depth };
+        }
+        for ([6]u32{ 0, 1, 2, 0, 2, 3 }, indices[i * 6 ..][0..6]) |c, *ix| ix.* = @intCast(i * 4 + c);
+        range.* = .{
+            .first = @intCast(i * 6),
+            .count = 6,
+            .paint_key = std.math.maxInt(u32),
+            .pattern = 0,
+            .clip = r,
+            .kind = .pattern,
+            .prim = .triangles,
+        };
+    }
+    return .{ .vertices = verts, .paint = paint, .indices = indices, .ranges = ranges, .patterns = patterns };
+}
+
+/// The period of the hatch of failedTileMarks, in screen px.
+const failed_mark_px = 16;
+/// Nearer than each layer (layerDepth).
+const failed_mark_depth: f32 = 1e-6;
+
 /// One already-built piece of a scene, plus where it belongs relative to the
 /// scene's origin. A per-tile geometry build is made with the tile's own NW
 /// corner as its origin, so it is reusable at any camera position; the offset

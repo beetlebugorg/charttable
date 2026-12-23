@@ -34,7 +34,7 @@ Two functions tell the state of the map, and they answer different questions:
 
 Use `charttable_needs_redraw` in the frame loop. Use `charttable_idle` before a snapshot, or to hide a progress display. [`charttable_pending_tiles`](https://beetlebug.org/charttable/reference/charttable_pending_tiles/) gives the number of tiles that the view waits for.
 
-A tile with the answer "empty" or "failed" is complete. So `charttable_idle` gives 1 for a map whose tiles all failed.
+A tile with the answer "empty" or "failed" is complete. So `charttable_idle` gives 1 for a map whose tiles all failed. [`charttable_failed_tiles`](https://beetlebug.org/charttable/reference/charttable_failed_tiles/) gives the number of failed tiles, and the map has a hatch at each one.
 
 ## One picture
 

@@ -291,6 +291,9 @@ pub const Map = struct {
     /// Tiles the last build used, so a tick can tell a tile LANDING from a
     /// mere camera move.
     resident: std.ArrayListUnmanaged(u64) = .empty,
+    /// Tiles of the live scene that failed. The scene has a mark for each one
+    /// (map.failedTileMarks), so a change of this list needs a build.
+    failed: std.ArrayListUnmanaged(u64) = .empty,
     /// Cached per-tile geometry, keyed by cache key. Each entry owns its
     /// arena and remembers the style generation it was built for.
     buckets: std.AutoHashMapUnmanaged(u64, Bucket) = .empty,
@@ -301,6 +304,7 @@ pub const Map = struct {
     build_thread: ?std.Thread = null,
     build_done: std.atomic.Value(bool) = .init(false),
     build_have: std.ArrayListUnmanaged(u64) = .empty,
+    build_failed: std.ArrayListUnmanaged(u64) = .empty,
     /// Outgoing-level raster tiles the build in flight draws fading OUT
     /// under the incoming level (the level swap was the
     /// DEM half of the shake). Chosen on the owner thread when the build is
@@ -384,6 +388,8 @@ pub const Map = struct {
         // still be alive here (see setStagingGpu).
         self.clearPendingScene();
         self.build_have.deinit(self.gpa);
+        self.build_failed.deinit(self.gpa);
+        self.failed.deinit(self.gpa);
         self.build_fade_out.deinit(self.gpa);
         self.ahead.deinit(self.gpa);
         self.progs.deinit(self.gpa);
@@ -760,20 +766,27 @@ pub const Map = struct {
 
         tick.pending = self.pendingWanted();
 
-        // Which of those are actually here. A tile that came back empty or
-        // failed is ANSWERED but has no geometry, so it is simply absent from
-        // the build; only a tile LANDING changes this list.
+        // Which of those are actually here. A tile that came back empty is
+        // ANSWERED but has no geometry, so it is simply absent from the
+        // build. A tile that failed is in a list of its own: the scene has a
+        // mark at its place, because an absent tile looks like an empty one.
         var have: std.ArrayListUnmanaged(u64) = .empty;
         defer have.deinit(self.gpa);
+        var bad: std.ArrayListUnmanaged(u64) = .empty;
+        defer bad.deinit(self.gpa);
         for (self.wanted.items) |k| {
-            if (self.cache.isResident(@bitCast(k))) try have.append(self.gpa, k);
+            if (self.cache.isResident(@bitCast(k))) {
+                try have.append(self.gpa, k);
+            } else if (self.cache.state(@bitCast(k)) == .failed) try bad.append(self.gpa, k);
         }
         tick.want_us = clock.ticksUs() - t;
 
         // A partial scene rebuilds even when nothing else changed -- that is
         // the budget's next batch -- but against the SAME wanted set, which
         // `coverage_broke` being false leaves untouched.
-        if (!coverage_broke and !self.partial and self.sameResident(have.items)) {
+        if (!coverage_broke and !self.partial and self.sameResident(have.items) and
+            std.mem.eql(u64, bad.items, self.failed.items))
+        {
             t = clock.ticksUs();
             if (self.refillPaintIfMoved(&style)) tick.paint_refilled = true;
             tick.refill_us = clock.ticksUs() - t;
@@ -822,7 +835,7 @@ pub const Map = struct {
         // payload living on update's stack, and a worker outlives the frame
         // that started it.
         t = clock.ticksUs();
-        try self.startBuild(&self.style.?, have.items);
+        try self.startBuild(&self.style.?, have.items, bad.items);
         tick.start_us = clock.ticksUs() - t;
         tick.rebuilt = !self.building; // an inline fallback build is already done
         if (tr) self.traceLine(if (coverage_broke) "start-build(broke)" else "start-build", @intCast(have.items.len));
@@ -841,6 +854,14 @@ pub const Map = struct {
             };
             if (st == .loading) n += 1;
         }
+        return n;
+    }
+
+    /// Tiles THIS view wants that have an answer and no picture: the source
+    /// could not give them, or their bytes do not decode.
+    pub fn failedWanted(self: *const Map) usize {
+        var n: usize = 0;
+        for (self.wanted.items) |k| n += @intFromBool(self.cache.state(@bitCast(k)) == .failed);
         return n;
     }
 
@@ -1485,9 +1506,11 @@ pub const Map = struct {
     /// Start a build on a worker thread and return immediately. The caller
     /// must not touch the tile cache, the style, the assets or the bucket
     /// cache until it finishes: the worker reads all of them.
-    fn startBuild(self: *Map, style: *const styles.Style, have: []const u64) !void {
+    fn startBuild(self: *Map, style: *const styles.Style, have: []const u64, bad: []const u64) !void {
         self.build_have.clearRetainingCapacity();
         try self.build_have.appendSlice(self.gpa, have);
+        self.build_failed.clearRetainingCapacity();
+        try self.build_failed.appendSlice(self.gpa, bad);
         try self.chooseFades(have);
         self.supply_wait = 0;
         self.build_style = style;
@@ -1859,6 +1882,23 @@ pub const Map = struct {
             return .{ .held = true, .origin = origin, .zoom = zoom };
         }
 
+        if (self.build_failed.items.len > 0) {
+            var marks: std.ArrayListUnmanaged([4]f32) = .empty;
+            for (self.build_failed.items) |k| {
+                const rect = @as(caches.Key, @bitCast(k)).tileId().worldRect();
+                const span = rect.x1 - rect.x0;
+                const dx = cameras.placeTileX(rect.x0, span, origin.x);
+                for ([2]?f64{ 0, cameras.wrappedCopy(dx, span, half_w) }) |copy| {
+                    const x0 = dx + (copy orelse continue);
+                    try marks.append(a, .{
+                        @floatCast(x0),        @floatCast(rect.y0 - origin.y),
+                        @floatCast(x0 + span), @floatCast(rect.y1 - origin.y),
+                    });
+                }
+            }
+            try parts.append(self.gpa, .{ .built = try map.failedTileMarks(a, marks.items), .dx = 0, .dy = 0 });
+        }
+
         // Symbols and rasters once over every tile: collision stays global,
         // and raster images stay borrowed from the tile cache rather than
         // cached past their owner's lifetime.
@@ -1926,6 +1966,8 @@ pub const Map = struct {
         self.scene_tiles = st.scene_tiles;
         self.resident.clearRetainingCapacity();
         try self.resident.appendSlice(self.gpa, have);
+        self.failed.clearRetainingCapacity();
+        try self.failed.appendSlice(self.gpa, self.build_failed.items);
         self.evictBuckets(self.wanted.items);
         self.recordCoverage(st.origin, st.zoom);
         // Pair the staged GPU copy with the generation it is for, freeing

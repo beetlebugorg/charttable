@@ -34,11 +34,11 @@ Fills and lines have no antialiasing. The C API has no option for it.
 ## Tiles
 
 - **No network.** charttable opens no URL. The host gives each tile, sprite sheet, and glyph range ([Give tiles, sprites, and glyphs](guides/resources.md)).
-- **No JPEG.** A raster tile is PNG or WebP. A JPEG tile fails with no message.
-- **PMTiles.** The reader opens version 3, with gzip or no compression. An archive with brotli or zstd does not draw. `charttable_add_source_pmtiles` draws vector archives only.
+- **No JPEG.** A raster tile is PNG or WebP. A JPEG tile is a failed tile.
+- **PMTiles.** The reader opens version 3, with gzip or no compression. The tiles of an archive with brotli or zstd are failed tiles. `charttable_add_source_pmtiles` draws vector archives only.
 - **MLT.** The reader has a subset of the format: the subset that the encoder of tile57 writes.
 - **Limits.** One map has at most eight sources, and there is no function that removes one. One view asks for at most 256 tiles.
-- **No report of a failed tile.** The API does not tell the host that a tile did not decode. `charttable_idle` counts such a tile as answered.
+- **No reason for a failed tile.** The map draws a hatch over a failed tile, and `charttable_failed_tiles` counts it. The API does not tell the host which tile failed, or why.
 
 ## Queries
 

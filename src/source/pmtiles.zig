@@ -392,6 +392,13 @@ pub const Reader = struct {
     }
 };
 
+/// The builder of test archives, for the tests of other files.
+pub const fixture = if (@import("builtin").is_test) struct {
+    pub const Tile = TestTile;
+    pub const Opts = TestOpts;
+    pub const build = testBuildArchive;
+} else struct {};
+
 // ---- tests --------------------------------------------------------------
 //
 // The helpers below hand-assemble fixture archives: a varint writer, the v3

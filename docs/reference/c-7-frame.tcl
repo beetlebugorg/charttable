@@ -85,9 +85,30 @@ command charttable_pending_tiles {
         Use it for a progress display. The number is for the view that the last tick chose, at most 256 tiles for all sources. 0 does not mean that the scene is complete: use `charttable_idle` for that.
     }
     returns {The number of tiles. 0 for a NULL handle.}
-    see {charttable_idle}
+    see {charttable_idle charttable_failed_tiles}
     zig {
         synopsis {pub fn pendingWanted(self: *const Map) usize}
+    }
+}
+
+command charttable_failed_tiles {
+    group {c:Frame loop}
+    synopsis {uint32_t charttable_failed_tiles(charttable *);}
+    summary {Gives the number of tiles of the view that failed.}
+    description {
+        A tile fails when the host answers with `CHARTTABLE_RESOURCE_FAILED`, when an archive cannot read it, or when its bytes do not decode. An empty tile does not count.
+
+        The map draws a hatch over the area of each failed tile, on top of all layers. Without the hatch the area shows the background, which looks like an area with no features. Use the number to tell the user that data is missing.
+    }
+    returns {The number of tiles, for all sources. 0 for a NULL handle.}
+    code c {
+        uint32_t failed = charttable_failed_tiles(ct);
+        if (failed)
+            fprintf(stderr, "%u tiles of the view are missing\n", failed);
+    }
+    see {charttable_pending_tiles charttable_idle charttable_resource_respond}
+    zig {
+        synopsis {pub fn failedWanted(self: *const Map) usize}
     }
 }
 

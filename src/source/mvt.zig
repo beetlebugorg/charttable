@@ -195,6 +195,9 @@ pub fn decode(a: Allocator, data: []const u8) !Tile {
             try layers.append(a, try decodeLayer(a, try r.lenDelim()));
         } else try r.skip(wire);
     }
+    // Bytes that are only unknown fields are no tile. A map must not draw
+    // them as an area with no features.
+    if (data.len > 0 and layers.items.len == 0) return error.Malformed;
     return .{ .layers = layers.items };
 }
 
@@ -564,4 +567,11 @@ test "zigzag decode" {
     try std.testing.expectEqual(@as(i64, 25), unzig(50));
     try std.testing.expectEqual(@as(i64, -6), unzig(11));
     try std.testing.expectEqual(@as(i64, 12345), unzig(24690));
+}
+
+test "bytes with no layer are malformed, and no bytes are an empty tile" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.Malformed, decode(arena.allocator(), "\x78\x01"));
+    try std.testing.expectEqual(@as(usize, 0), (try decode(arena.allocator(), "")).layers.len);
 }

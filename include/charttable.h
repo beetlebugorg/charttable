@@ -335,6 +335,11 @@ int charttable_idle(charttable *);
 /* Tiles this view is still waiting on, for a progress readout. */
 uint32_t charttable_pending_tiles(charttable *);
 
+/* Tiles of this view that failed: the source could not give them, or their
+ * bytes do not decode. The map draws a hatch over each one, because the
+ * background alone looks like a tile with no features. */
+uint32_t charttable_failed_tiles(charttable *);
+
 /* ---- query --------------------------------------------------------------- */
 
 /* What the style draws at lon/lat and `zoom`, with no surface: a JSON array

@@ -102,7 +102,7 @@ idle: 1, hits: 1
 |---|---|---|
 | `CHARTTABLE_RESOURCE_OK` | The bytes are the tile. | It copies the bytes before the call returns, and decodes them on a worker thread. |
 | `CHARTTABLE_RESOURCE_EMPTY` | The source has no tile there. | It draws nothing there, and does not ask again. |
-| `CHARTTABLE_RESOURCE_FAILED` | The host has no tile, because of an error. | The same as for an empty tile. |
+| `CHARTTABLE_RESOURCE_FAILED` | The host has no tile, because of an error. | It draws a hatch over the area of the tile, and does not ask again. |
 
 - **Any thread can answer**, at any time. A download thread can call the function when it has the bytes.
 - **Answer each request.** A request with no answer keeps `charttable_idle` at 0, and later scenes wait for it ([The map and the scene](../concepts/scene.md)).
