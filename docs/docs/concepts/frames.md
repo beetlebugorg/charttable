@@ -50,9 +50,6 @@ int rc = charttable_snapshot_rgba(ct, pixels, size);
 
 Give the loop a limit. A host that does not answer a tile request keeps the map from being idle.
 
-> [!WARNING]
-> The map draws its `background` layer only when the view has a decoded vector tile. With no vector source, or when each vector tile is empty or failed, the background is white, and the status is 0. [Issue 14](https://github.com/beetlebugorg/charttable/issues/14) shows a snapshot with no tile. [The map and the scene](scene.md#what-a-build-makes) gives the colors.
-
 ## The camera
 
 The camera has a position in degrees, a zoom, and a bearing. It looks straight down: there is no pitch.

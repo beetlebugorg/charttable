@@ -137,7 +137,7 @@ A computer with no GPU device gives `attach: error -5` (`CHARTTABLE_ERR_SURFACE`
 - Change `fill-color` in the style, and compile again.
 - Change the zoom to `2`. Each tile is now a smaller part of the world, and the center of the view is a corner of four tiles. So the picture has a part of a square in each corner.
 - Add a layer of the type `line` with the same `source` and `source-layer`. It draws the outline of the square.
-- Answer with `CHARTTABLE_RESOURCE_EMPTY`, and with `NULL` and `0` for the bytes. The map now has no tile with data, and the picture is not blue. charttable reads the `background` layer only together with a vector tile ([Frames and the camera](concepts/frames.md#one-picture)).
+- Answer with `CHARTTABLE_RESOURCE_EMPTY`, and with `NULL` and `0` for the bytes. The map now has no tile with data, and the picture has only the blue background.
 
 ## The next steps
 

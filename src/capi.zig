@@ -1982,3 +1982,14 @@ test "capi: a view of three worlds draws each copy of a tile one time" {
         }
     }
 }
+
+test "capi: the background draws with no tile and before the first build" {
+    const t = try TestHost.open("{\"id\": \"bg\", \"type\": \"background\", \"paint\": {\"background-color\": \"#c9edff\"}}", .{});
+    defer t.close();
+    t.status = 1; // the source has no tile here
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0xc9, 0xed, 0xff }, t.at(10, 10));
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0xc9, 0xed, 0xff }, t.at(10, 10));
+}

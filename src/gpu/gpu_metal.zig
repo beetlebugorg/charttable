@@ -83,8 +83,9 @@ pub const Gpu = struct {
     host_density: f32 = 0,
 
     /// Frame clear = the style's effective background (host sets it). Also
-    /// the SDF halo color the batcher stamps on text draws.
-    clear: Color = .{ .r = 1.0, .g = 1.0, .b = 1.0, .a = 1.0 },
+    /// the SDF halo color the batcher stamps on text draws. The first value
+    /// is for a map with no style, and is the same on each backend.
+    clear: Color = .{ .r = 0.576, .g = 0.682, .b = 0.733, .a = 1.0 },
 
     /// The opaque front-to-back depth pre-pass (phase A). A pure optimization
     /// that must never change the image; turn it off to diff against plain

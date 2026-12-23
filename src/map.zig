@@ -520,19 +520,20 @@ pub const ProgCache = struct {
 
 pub const LayerFilter = enum {
     all,
-    /// fill, line and background: layers whose layout depends on ONE tile
-    /// and nothing else, so a build of them caches per tile.
+    /// fill and line: layers whose layout depends on ONE tile and nothing
+    /// else, so a build of them caches per tile.
     tile_local,
-    /// symbol and raster. Symbols collide against the whole resident set, so
-    /// a per-tile collider would let labels overlap at every seam; raster
-    /// tiles borrow image memory the tile cache owns, so caching them per
-    /// tile would outlive the eviction that frees it. Both are built once
-    /// over everything.
+    /// symbol, raster and background. Symbols collide against the whole
+    /// resident set, so a per-tile collider would let labels overlap at
+    /// every seam; raster tiles borrow image memory the tile cache owns, so
+    /// caching them per tile would outlive the eviction that frees it. The
+    /// background belongs to no tile, and a scene with no tile has it too.
+    /// All three are built once over everything.
     global,
 
     fn admits(self: LayerFilter, kind: properties.LayerType) bool {
         const is_global = kind == .symbol or kind == .raster or
-            kind == .hillshade or kind == .color_relief;
+            kind == .hillshade or kind == .color_relief or kind == .background;
         return switch (self) {
             .all => true,
             .tile_local => !is_global,
@@ -727,6 +728,20 @@ fn layerDepth(i: usize, n: usize) f32 {
 }
 
 const OPAQUE_ALPHA: u8 = 255;
+
+/// The background color of the style at `zoom`, or null when no layer has
+/// one. It is for a frame before the first build: a scene has its own.
+pub fn backgroundOf(arena: std.mem.Allocator, style: *const styles.Style, zoom: f64) ?Color {
+    var only = style.*;
+    var found: ?Color = null; // of two layers, the later one
+    for (style.layers, 0..) |*l, i| {
+        if (l.kind != .background) continue;
+        only.layers = style.layers[i .. i + 1];
+        const b = buildScene(arena, &only, &.{}, .{ .zoom = zoom, .origin = .{ .x = 0, .y = 0 } }, .{}) catch return null;
+        if (b.background_set) found = b.background;
+    }
+    return found;
+}
 
 /// Build one scene from the style and the offered tiles.
 ///

@@ -183,9 +183,6 @@ command charttable_snapshot_rgba {
         The pixels have 8 bits for each channel, with the top row first and no space between the rows. The size is the size of the surface in pixels: see `charttable_resize`.
 
         The picture has the scene that is ready. Call `charttable_tick` until `charttable_idle` gives 1 before it. The call needs a surface, and `CHARTTABLE_NATIVE_NONE` is sufficient. It works with a window surface too. The call can start the function of `charttable_set_missing_image_callback`. It does not start the function that gives tiles.
-
-        > [!WARNING]
-        > The `background` layer draws only when the map has a decoded vector tile. Without one, the picture has another color, such as white, and the call gives `CHARTTABLE_OK` ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)).
     }
     argument dst { summary {The buffer of the host.} }
     argument len { summary {The size of the buffer in bytes: at least width x height x 4, in pixels.} }

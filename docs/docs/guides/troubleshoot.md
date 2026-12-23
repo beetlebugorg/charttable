@@ -69,7 +69,6 @@ When there is no diagnostic, look for these causes:
 - **The map is idle, but vector tiles do not show.** The tiles did not decode. The body of an answer must have no gzip compression. For MLT tiles, the source of the style needs `"encoding": "mlt"`.
 - **The map is idle, but raster tiles do not show.** The tiles can be JPEG, which charttable does not read. Give PNG or WebP. A PMTiles archive of raster tiles does not draw through `charttable_add_source_pmtiles`: give its tiles through the callback.
 - **The map asks for tiles that do not exist.** The options have a wrong `maxzoom`. A struct with only zeros has the highest zoom 0. When the style has a source of this name, the `maxzoom` of the style is used. Add the source after the style.
-- **The background color is missing.** The frame is white, or `#93aebb`. The map draws its `background` layer only when the view has a decoded vector tile. Wait for `charttable_idle`, and give the map a source with data in the view. This is issue [#14](https://github.com/beetlebugorg/charttable/issues/14).
 
 ## Icons and text do not draw
 

@@ -29,4 +29,4 @@ This folder draws a scene. Each backend has a type `Gpu`, and `gpu.zig` chooses 
 
 ## Tests
 
-The tests open a real device with no window, and skip when there is none. A build tests one backend only. CI runs the tests of Vulkan and of OpenGL ES, and only builds Metal and D3D12. Test a change of the drawing in a real window too. A snapshot has the background color of the style only after the map decoded a vector tile ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)).
+The tests open a real device with no window, and skip when there is none. A build tests one backend only. CI runs the tests of Vulkan and of OpenGL ES, and only builds Metal and D3D12. Test a change of the drawing in a real window too.

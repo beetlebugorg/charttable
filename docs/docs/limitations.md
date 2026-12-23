@@ -50,7 +50,6 @@ These issues are open. The text describes the main branch on 2026-12-22.
 
 | Issue | Fault | Workaround |
 |---|---|---|
-| [#14](https://github.com/beetlebugorg/charttable/issues/14) | The color of the `background` layer is missing while the map has no decoded vector tile. The frame has another color, and the status is 0 ([The map and the scene](concepts/scene.md#what-a-build-makes)). The issue describes it as a fault of Metal. A Metal snapshot with a decoded vector tile is correct. | Use a style with a vector source, and wait for `charttable_idle`. The view must have a tile with data. |
 | [#15](https://github.com/beetlebugorg/charttable/issues/15) | On macOS, some versions of the linker reject the members of `libcharttable.a`. | Link the shared library. |
 | [#16](https://github.com/beetlebugorg/charttable/issues/16) | On Linux with Vulkan, `libcharttable.so` does not name `libvulkan.so.1`, so a program does not link. | Add `-lvulkan` to the link command of the program. |
 | [#17](https://github.com/beetlebugorg/charttable/issues/17) | The library exports `charttable_source_archive_count`, but the header does not declare it. | Do not use the function. |

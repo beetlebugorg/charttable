@@ -21,7 +21,7 @@ With `-Dtile57=DIR`, the program also uses [tile57](https://github.com/beetlebug
 2. `main`: the style, the sources, the sprite, and the glyphs.
 3. The code in `#ifdef USE_TILE57_COMPOSE` is only for charts.
 
-`CHARTTABLE_LON`, `CHARTTABLE_LAT`, `CHARTTABLE_ZOOM`, and `CHARTTABLE_BEARING` set the first view. `CHARTTABLE_SNAPSHOT=FILE.png` writes one picture and opens no window. That picture has no background color when the view has no decoded vector tile ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)).
+`CHARTTABLE_LON`, `CHARTTABLE_LAT`, `CHARTTABLE_ZOOM`, and `CHARTTABLE_BEARING` set the first view. `CHARTTABLE_SNAPSHOT=FILE.png` writes one picture and opens no window.
 
 ## Rules
 

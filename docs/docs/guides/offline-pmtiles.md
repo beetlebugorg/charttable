@@ -145,7 +145,7 @@ In the example, `overview.pmtiles` has the zooms 0 to 3, and `detail.pmtiles` ha
 | Problem | Cause |
 |---|---|
 | The map has only the background color. | The `source-layer` is not in the archive, a filter rejects the features, or the view is outside the bounds. |
-| The map is white, with no `background` color. | No vector tile of the view decoded: the compression is brotli or zstd, the archive has raster tiles, or the view has no tiles ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)). |
+| The map has a hatch of black and white lines. | The tiles failed: the compression is brotli or zstd, the archive has raster tiles, or the file is damaged. |
 | A label does not show. | The host gave no glyphs. |
 
 [Troubleshoot](troubleshoot.md) has more.

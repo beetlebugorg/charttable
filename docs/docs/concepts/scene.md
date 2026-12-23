@@ -42,8 +42,8 @@ The build is the expensive step. It evaluates the filter and the properties of e
 
 [Style spec support](../style-support.md) gives the properties of each type.
 
-> [!WARNING]
-> A build reads the `background` layer only together with a vector tile. A scene with no decoded vector tile has a white background ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)). A frame before the first scene has the default color of the backend: white on Metal, and `#93aebb` on the others. The color of the others comes from the code and from the issue.
+> [!NOTE]
+> The background needs no tile. A frame before the first scene has it too. A map with no style has the color `#93aebb`.
 
 The ranges of the scene are in the order of the layers in the style. In one layer, the sort key gives the order of the features of each tile.
 

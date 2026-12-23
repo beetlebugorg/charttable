@@ -1292,7 +1292,16 @@ pub const Map = struct {
         // arena and stages its result. Waiting here handed the frame thread
         // the whole build and put the hitch straight back: 213 ms frames,
         // all of it inside this call.
-        const b = self.built orelse return false;
+        const b = self.built orelse {
+            // No scene yet: the frame is a clear, with the background of the
+            // style.
+            const style = if (self.style) |*s| s else return false;
+            var arena = std.heap.ArenaAllocator.init(self.gpa);
+            defer arena.deinit();
+            const bg = map.backgroundOf(arena.allocator(), style, self.buildZoom()) orelse return false;
+            g.clear = .{ .r = bg.r, .g = bg.g, .b = bg.b, .a = bg.a };
+            return false;
+        };
         if (state.scene == self.scene_generation) {
             // Geometry is current; only the paint streams may have moved —
             // the triangle stream for a palette change, the quad stream for
