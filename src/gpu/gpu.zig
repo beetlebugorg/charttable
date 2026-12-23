@@ -35,6 +35,10 @@ pub const renders = impl.renders;
 /// The OpenGL ES backend's own names (GlesContext, TestHost), in a build
 /// with `-Dgpu=gles` only.
 pub const gles = if (ct_build.gpu_gles) impl else void;
+/// A frame that another renderer of the process samples with no copy. `void`
+/// for a backend without `Gpu.createShared`.
+pub const SharedTexture = if (@hasDecl(impl, "SharedTexture")) impl.SharedTexture else void;
+pub const SharedHandle = @import("shared.zig").SharedHandle;
 
 test {
     _ = impl;

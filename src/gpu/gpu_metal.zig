@@ -24,6 +24,7 @@ const scene = @import("../scene/types.zig");
 const batch = @import("../scene/batch.zig");
 const png = @import("../util/png.zig");
 const lock = @import("../util/lock.zig");
+const SharedHandle = @import("shared.zig").SharedHandle;
 const msl_source = @embedFile("metal_msl");
 
 /// The per-draw uniform block (128 bytes). THE SCENE CONTRACT OWNS THIS
@@ -62,6 +63,8 @@ pub const Options = struct {
     native_handle: ?*anyopaque = null,
     native_kind: NativeKind = .none,
 };
+
+pub const SharedTexture = struct { tex: *mc.ctm_tex, width: u32, height: u32 };
 
 pub const Gpu = struct {
     ctx: *mc.ctm_ctx,
@@ -733,6 +736,43 @@ pub const Gpu = struct {
         return true;
     }
 
+    /// A texture of the size of the frame for `renderShared`.
+    pub fn createShared(self: *Gpu) !SharedTexture {
+        const t = mc.ctm_new_render_target(self.ctx, self.width, self.height) orelse return error.MetalFailure;
+        return .{ .tex = t, .width = self.width, .height = self.height };
+    }
+
+    pub fn destroyShared(_: *Gpu, t: *SharedTexture) void {
+        mc.ctm_free_texture(t.tex);
+        t.* = undefined;
+    }
+
+    /// The handle of T for another renderer. The caller frees it with
+    /// `freeSharedHandle`, and can do so after `destroyShared`.
+    pub fn sharedHandle(_: *Gpu, t: *const SharedTexture) !SharedHandle {
+        const tex = mc.ctm_texture_mtl(t.tex) orelse return error.MetalFailure;
+        mc.ctm_retain_mtl(tex);
+        return .{ .kind = .metal, .width = t.width, .height = t.height, .metal = tex };
+    }
+
+    /// It runs on any thread and needs no Gpu.
+    pub fn freeSharedHandle(h: *SharedHandle) void {
+        if (h.metal) |tex| mc.ctm_release_mtl(tex);
+        h.metal = null;
+    }
+
+    /// Renders one frame into T and waits until its pixels exist. False when
+    /// the frame has another size than T.
+    pub fn renderShared(self: *Gpu, u: Uniforms, t: *SharedTexture) bool {
+        if (t.width != self.width or t.height != self.height) return false;
+        const clear = [4]f32{ self.clear.r, self.clear.g, self.clear.b, self.clear.a };
+        const f = mc.ctm_begin_frame_tex(self.ctx, mc.ctm_texture_mtl(t.tex), &clear, null, null) orelse return false;
+        self.recordScene(f, u);
+        self.recordOverlay(f);
+        mc.ctm_end_frame_wait(f);
+        return true;
+    }
+
     /// GPU time (ms) of the most recently completed window frame.
     pub fn lastGpuMs(self: *const Gpu) f64 {
         return mc.ctm_last_gpu_ms(self.ctx);
@@ -920,6 +960,23 @@ test "metal texture path: a host-owned target draws, and a bad one is refused" {
     defer mc.ctm_free_texture(not_a_target);
     try std.testing.expect(!g.renderTexture(u, mc.ctm_texture_mtl(not_a_target), null, null));
     try std.testing.expect(!g.renderTexture(u, null, null, null));
+}
+
+test "metal offscreen: a shared texture has the frame and outlives its Gpu object" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var g = try Gpu.init(.{ .width = 32, .height = 16 });
+    defer g.deinit();
+    g.clear = .{ .r = 1, .g = 0, .b = 0, .a = 1 };
+    var t = try g.createShared();
+    var h = try g.sharedHandle(&t);
+    defer Gpu.freeSharedHandle(&h);
+    try std.testing.expect(g.renderShared(std.mem.zeroes(Uniforms), &t));
+    const px = try alloc.alloc(u8, 32 * 16 * 4);
+    defer alloc.free(px);
+    try std.testing.expect(mc.ctm_texture_read(t.tex, px.ptr) == 1);
+    try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, px[0..4].*);
+    g.destroyShared(&t);
 }
 
 // The other half of the offset contract: map_align. A rotated view turns a
