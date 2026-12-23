@@ -1951,3 +1951,14 @@ test "capi: a tile that does not decode has a mark and a count" {
         };
     }
 }
+
+test "capi: the tile 0/0/0 draws at its own place" {
+    const t = try TestHost.open(green_fill, .{});
+    defer t.close();
+    // The west half of the world.
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 2048, 4096);
+    try t.settle();
+    try t.snap();
+    try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(128, 256));
+    try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(384, 256));
+}

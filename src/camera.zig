@@ -31,8 +31,13 @@ pub fn wrapDx(a: f64, b: f64) f64 {
 /// CENTRE. Measured at the left edge, a tile one span wide counts as near
 /// when only its far corner is near, and the rest of it draws a world away
 /// from the view.
+///
+/// A center that is exactly half a world away goes to the east. The tile
+/// 0/0/0 in a frame at its own corner is that case, and there it stays at 0:
+/// the geometry of each tile is built in such a frame.
 pub fn placeTileX(x0: f64, span: f64, origin_x: f64) f64 {
-    return wrapDx(x0 + span * 0.5, origin_x) - span * 0.5;
+    const d = x0 + span * 0.5 - origin_x;
+    return d - @ceil(d - 0.5) - span * 0.5;
 }
 
 /// The second world copy of a tile the view can see, as the offset to add to
@@ -420,6 +425,10 @@ test "placeTileX puts a whole tile on its nearest copy" {
             // the left edge, one corner of the tile decides the placement.
             try std_testing.expect(@abs(dx + span * 0.5) <= 0.5);
         }
+    }
+    // A tile in the frame of its own corner does not move.
+    for ([_]f64{ 1, 0.5, 0.25 }) |s| {
+        try std_testing.expectEqual(@as(f64, 0), placeTileX(1 - s, s, 1 - s));
     }
 }
 

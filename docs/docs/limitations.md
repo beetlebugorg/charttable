@@ -63,7 +63,6 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed each of these faults. F
 
 | Fault | Workaround |
 |---|---|
-| Fills and lines of the tile 0/0/0 can draw one world too far to the west. A new map has its camera at the position 0, 0 and the zoom 0, so it shows this fault ([Getting started](getting-started.md#change-the-map)). | Use the zoom 1 or higher, and a source with more levels. |
 | After `charttable_set_paint_property` gives 1, a later build can draw the old color again ([Styles](concepts/styles.md#change-a-style-that-is-on-the-screen)). | Use `charttable_set_layout_property`. |
 | `charttable_set_paint_property` gives 1 for `line-width` and `line-dasharray` on a line layer with one color, and the new value does not show. | Use `charttable_set_layout_property`. |
 | An image that `charttable_add_image` gets during a build is lost, and the call gives 0 ([`charttable_add_image`](https://beetlebug.org/charttable/reference/charttable_add_image/)). | Add the images before the first tick, or when `charttable_idle` gives 1. |
