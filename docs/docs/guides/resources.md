@@ -173,14 +173,11 @@ static void on_missing(const char *name, void *user) {
 ```
 
 ```c
-static const unsigned char empty[4] = {0};
-charttable_add_image(ct, "-", empty, 1, 1, 1.0f);
 charttable_set_missing_image_callback(ct, on_missing, ct);
 ```
 
 The image has 32 × 32 pixels and the ratio 2, so it has 16 × 16 points on the screen.
 
-- **The callback needs an atlas.** In a map with no sprite and no image, charttable does not look for the names of images, and does not call the callback. The image `-` in the example makes the atlas. A map with a sprite does not need it.
 - **One call for each name.** charttable calls the callback one time for a name in the life of the map. After `charttable_set_sprite`, add the images again.
 - An image is at most as wide as the atlas: the width of the sprite sheet, or 511 pixels in a map with no sprite.
 

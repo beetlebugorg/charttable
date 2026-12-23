@@ -62,7 +62,6 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed each of these faults. F
 
 | Fault | Workaround |
 |---|---|
-| The missing-image callback gets no name while the map has no sprite and no image ([Give tiles, sprites, and glyphs](guides/resources.md)). | Add one image first. |
 | A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
 | The Zig package does not have the Vulkan headers, so a build with the Vulkan backend stops ([Use charttable in a Zig program](guides/zig.md#build-for-linux-and-android)). | Use a checkout, or the OpenGL ES backend. |
 | On Vulkan and D3D12, `charttable_attach_surface` gives 0 for the window kind of some other platforms, and makes a surface with no window ([Draw in a window of your app](guides/embed.md#attach-a-window)). | Use only the kinds of your backend. |

@@ -743,6 +743,11 @@ export fn charttable_set_missing_image_callback(
     defer self.mu.unlock();
     self.on_missing = cb;
     self.missing_user = user;
+    // A build looks for the names of images only when the map has an atlas.
+    // Without a callback nobody asks for the names, so there it needs none.
+    if (cb == null or self.sprite != null) return;
+    self.sprite = sprites.Sprite.initEmpty(self.gpa, empty_atlas_width) catch return;
+    self.m.setAssets(.{ .sprite = &self.sprite.?, .glyph_atlas = if (self.glyph_atlas) |*a| a else null });
 }
 
 /// Add (or replace) a runtime image. Straight-alpha RGBA8, w*h*4 bytes,
@@ -2218,4 +2223,20 @@ test "capi: the last image of a name wins, and a removed image stays away" {
     try t.settle();
     try testing.expectEqual(@as(u32, 2), self.sprite.?.cell("a").?.w);
     try testing.expect(self.sprite.?.cell("b") == null);
+}
+
+test "capi: a map with no sprite reports the images that it misses" {
+    const t = try TestHost.open("{\"id\": \"i\", \"type\": \"symbol\", \"source\": \"s\", \"source-layer\": \"a\", \"layout\": {\"icon-image\": \"buoy\"}}", .{});
+    defer t.close();
+    t.tile = try TestTile.make(t.arena.allocator(), .point, &.{.{ 2048, 2048 }});
+    try t.settle();
+    try testing.expectEqual(@as(usize, 1), t.missing.items.len);
+    try testing.expectEqualStrings("buoy", t.missing.items[0]);
+
+    const p = try TestHost.open("{\"id\": \"p\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\", \"paint\": {\"fill-pattern\": \"dots\"}}", .{});
+    defer p.close();
+    p.tile = try TestTile.rect(p.arena.allocator(), 0, 0, 4096, 4096);
+    try p.settle();
+    try testing.expectEqual(@as(usize, 1), p.missing.items.len);
+    try testing.expectEqualStrings("dots", p.missing.items[0]);
 }

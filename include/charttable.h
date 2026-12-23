@@ -58,8 +58,7 @@ typedef struct {
 
 /* Called once per image name the style asks for and the sprite cannot
  * resolve. `name` is borrowed for the call. Answer with charttable_add_image;
- * calling it from inside this callback is supported. While the map has no
- * sprite and no image, no name is reported. */
+ * calling it from inside this callback is supported. */
 typedef void (*charttable_missing_image_fn)(const char *name, void *user);
 
 /* ---- lifecycle ---------------------------------------------------------- */

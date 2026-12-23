@@ -159,9 +159,6 @@ command charttable_set_missing_image_callback {
         A host can make its images when the style asks for them. The names come from `icon-image` and `fill-pattern`. The function gets each name one time in the life of the handle. Answer with `charttable_add_image` in the function.
 
         The function runs on the thread that calls `charttable_tick`, `charttable_render`, `charttable_render_gles`, or `charttable_snapshot_rgba`, and with no lock, so it can call this API. It must not call `charttable_close`.
-
-        > [!WARNING]
-        > The function gets no name while the map has no image at all. When the style has no sprite, add one image with `charttable_add_image` first. Any name is correct.
     }
     argument cb { summary {The function, or NULL to stop the calls. The string `name` is valid only during the call.} }
     argument user { summary {A pointer of the host. The function gets it in each call.} }
