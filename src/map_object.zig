@@ -1465,7 +1465,10 @@ pub const Map = struct {
             const n: i64 = @as(i64, 1) << @intCast(tz);
             const nf: f64 = @floatFromInt(n);
             const x0: i64 = @intFromFloat(@floor((cx - hw) * nf));
-            const x1: i64 = @intFromFloat(@floor((cx + hw) * nf));
+            // At most each column one time: a view that is wider than the
+            // world names a column again for each copy, and a key that is in
+            // the list twice draws twice.
+            const x1: i64 = @min(x0 + n - 1, @as(i64, @intFromFloat(@floor((cx + hw) * nf))));
             var y0: i64 = @max(0, @as(i64, @intFromFloat(@floor((cy - hh) * nf))));
             var y1: i64 = @min(n - 1, @as(i64, @intFromFloat(@floor((cy + hh) * nf))));
 
@@ -1786,13 +1789,17 @@ pub const Map = struct {
         for (self.build_fade_out.items) |k| {
             const key: caches.Key = @bitCast(k);
             const img = self.cache.getRaster(key) orelse continue;
-            try rasters.append(a, .{
+            const rect = key.tileId().worldRect();
+            const span = rect.x1 - rect.x0;
+            var copies = cameras.WorldCopies.of(cameras.placeTileX(rect.x0, span, origin.x), span, half_w);
+            while (copies.next()) |copy| try rasters.append(a, .{
                 .id = key.tileId(),
                 .source = self.sourceName(key.source),
                 .w = img.w,
                 .h = img.h,
                 .rgba = img.rgba,
                 .fade = .out,
+                .wrap = copy,
             });
         }
         for (have) |k| {
@@ -1804,22 +1811,17 @@ pub const Map = struct {
                     const span = rect.x1 - rect.x0;
                     // The nearest world copy: see the note in map.zig. A
                     // wide enough view shows the same tile on both sides of
-                    // the world, and it is then listed and placed twice.
+                    // the world, and it is then listed and placed for each
+                    // copy.
                     const dx = cameras.placeTileX(rect.x0, span, origin.x);
-                    const second = cameras.wrappedCopy(dx, span, half_w);
-                    try vector_tiles.append(a, .{
+                    const copies = cameras.WorldCopies.of(dx, span, half_w);
+                    var it = copies;
+                    while (it.next()) |copy| try vector_tiles.append(a, .{
                         .id = key.tileId(),
                         .tile = tile,
                         .source = self.sourceName(key.source),
+                        .wrap = copy,
                     });
-                    if (second) |copy_dx| {
-                        try vector_tiles.append(a, .{
-                            .id = key.tileId(),
-                            .tile = tile,
-                            .source = self.sourceName(key.source),
-                            .wrap = copy_dx,
-                        });
-                    }
                     if (!self.bucketReady(key, zoom)) {
                         if (budget == 0) {
                             deferred += 1;
@@ -1829,26 +1831,19 @@ pub const Map = struct {
                     }
                     const bucket = (try self.bucketFor(style, key, zoom)) orelse continue;
                     const dy: f32 = @floatCast(rect.y0 - origin.y);
-                    try parts.append(self.gpa, .{
+                    tile_parts += 1;
+                    // The same bucket for each copy. Another copy costs a
+                    // rebase at concatenation rather than a tessellation.
+                    it = copies;
+                    while (it.next()) |copy| try parts.append(self.gpa, .{
                         .built = bucket.built,
-                        .dx = @floatCast(dx),
+                        .dx = @floatCast(dx + copy),
                         .dy = dy,
                     });
-                    tile_parts += 1;
-                    // The same bucket, placed a world over. The second copy
-                    // costs a rebase at concatenation rather than a
-                    // tessellation.
-                    if (second) |copy_dx| {
-                        try parts.append(self.gpa, .{
-                            .built = bucket.built,
-                            .dx = @floatCast(dx + copy_dx),
-                            .dy = dy,
-                        });
-                    }
                 },
                 .raster => {
                     const img = self.cache.getRaster(key) orelse continue;
-                    const rt = map.RasterTile{
+                    var rt = map.RasterTile{
                         .id = key.tileId(),
                         .source = self.sourceName(key.source),
                         .w = img.w,
@@ -1858,14 +1853,12 @@ pub const Map = struct {
                         // in from invisible over the outgoing ones.
                         .fade = if (self.build_fade_sources & (@as(u8, 1) << key.source) != 0) .in else .none,
                     };
-                    try rasters.append(a, rt);
                     const rect = key.tileId().worldRect();
                     const span = rect.x1 - rect.x0;
-                    const dx = cameras.placeTileX(rect.x0, span, origin.x);
-                    if (cameras.wrappedCopy(dx, span, half_w)) |copy_dx| {
-                        var copy = rt;
-                        copy.wrap = copy_dx;
-                        try rasters.append(a, copy);
+                    var copies = cameras.WorldCopies.of(cameras.placeTileX(rect.x0, span, origin.x), span, half_w);
+                    while (copies.next()) |copy| {
+                        rt.wrap = copy;
+                        try rasters.append(a, rt);
                     }
                 },
             }
@@ -1888,8 +1881,9 @@ pub const Map = struct {
                 const rect = @as(caches.Key, @bitCast(k)).tileId().worldRect();
                 const span = rect.x1 - rect.x0;
                 const dx = cameras.placeTileX(rect.x0, span, origin.x);
-                for ([2]?f64{ 0, cameras.wrappedCopy(dx, span, half_w) }) |copy| {
-                    const x0 = dx + (copy orelse continue);
+                var copies = cameras.WorldCopies.of(dx, span, half_w);
+                while (copies.next()) |copy| {
+                    const x0 = dx + copy;
                     try marks.append(a, .{
                         @floatCast(x0),        @floatCast(rect.y0 - origin.y),
                         @floatCast(x0 + span), @floatCast(rect.y1 - origin.y),

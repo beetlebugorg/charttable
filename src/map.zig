@@ -43,10 +43,10 @@ pub const SourcedTile = struct {
     /// source has nothing to disambiguate.
     source: []const u8 = "",
     /// Which world copy to draw this tile at: 0 for the one nearest the view
-    /// origin, -1 or +1 for the copy a world away. Longitude is cyclic, and a
-    /// wide enough view shows the same tile on both sides
-    /// (Camera.wrappedCopy), so that tile is listed twice with different
-    /// values here.
+    /// origin, -1 or +1 for the copy a world away, and so on. Longitude is
+    /// cyclic, and a wide enough view shows the same tile on both sides
+    /// (camera.WorldCopies), so that tile is listed one time for each copy,
+    /// with different values here.
     wrap: f64 = 0,
 };
 

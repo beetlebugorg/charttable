@@ -1962,3 +1962,23 @@ test "capi: the tile 0/0/0 draws at its own place" {
     try testing.expectEqual([3]u8{ 0, 255, 0 }, t.at(128, 256));
     try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at(384, 256));
 }
+
+test "capi: a view of three worlds draws each copy of a tile one time" {
+    const t = try TestHost.open(black_bg ++
+        "{\"id\": \"f\", \"type\": \"fill\", \"source\": \"s\", \"source-layer\": \"a\"," ++
+        " \"paint\": {\"fill-color\": \"#00ff00\", \"fill-opacity\": 0.5}}", .{ .w = 1536 });
+    defer t.close();
+    t.tile = try TestTile.rect(t.arena.allocator(), 0, 0, 2048, 4096);
+    for ([_]f64{ 0, 1 }) |zoom| {
+        t.view(0, 0, zoom);
+        try t.settle();
+        try t.snap();
+        // The west half of a tile has 256 pixels at both zooms.
+        var x: usize = if (zoom == 0) 64 else 320;
+        const half: usize = 256;
+        while (x < 1536) : (x += half * 2) {
+            try testing.expectApproxEqAbs(@as(f32, 128), @as(f32, @floatFromInt(t.at(x, 200)[1])), 2);
+            try testing.expectEqual([3]u8{ 0, 0, 0 }, t.at((x + half) % 1536, 200));
+        }
+    }
+}

@@ -29,7 +29,7 @@ The style selects the decoder. For an archive, the header of the archive selects
 
 Tiles are in web mercator, with the numbers `z/x/y`. `x` counts from west to east, and `y` counts from north to south. At zoom 0, one tile is the full world and has 512 points on the screen. This is the zoom of the style spec. A map library that counts with 256 points for each tile has numbers that are one level higher for the same scale.
 
-A view across the antimeridian (longitude 180) asks for the tiles of both sides. A view that is wider than the world shows a tile on both sides.
+A view across the antimeridian (longitude 180) asks for the tiles of both sides. A view that is wider than the world shows a tile one time for each copy of the world.
 
 ## Which tiles a map asks for
 
