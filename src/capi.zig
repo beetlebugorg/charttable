@@ -149,11 +149,6 @@ const Handle = struct {
 
     sprite: ?sprites.Sprite = null,
     glyph_atlas: ?glyphs.GlyphAtlas = null,
-    /// The glyphs have changed since the SURFACE got them. The Map's assets and
-    /// the GPU's textures are two different things: the layout reads the one,
-    /// and the batcher draws from the other. The signs go to the surface with
-    /// their scene (Map.uploadIfChanged).
-    glyphs_dirty: bool = false,
 
     /// The decoder of the host. Set before the first source, so the worker
     /// threads read both with no lock.
@@ -322,9 +317,8 @@ export fn charttable_attach_surface(
         self.g = null;
         return ERR_SURFACE;
     };
+    // A fresh surface holds no textures, and no scene.
     self.uploaded = .{};
-    // A fresh surface holds no textures.
-    self.glyphs_dirty = self.glyph_atlas != null;
     self.m.setViewport(@floatFromInt(w_px), @floatFromInt(h_px));
     return OK;
 }
@@ -962,7 +956,6 @@ export fn charttable_set_glyph_sheet(
     const added = self.glyph_atlas.?.addSdfSheet(index_json[0..json_len], rgba[0..n], w, h_px) catch
         return ERR_ARG;
     if (added == 0) return ERR_ARG;
-    self.glyphs_dirty = true;
     self.m.setAssets(.{
         .sprite = if (self.sprite) |*sp| sp else null,
         .glyph_atlas = if (self.glyph_atlas) |*ga| ga else null,
@@ -980,7 +973,6 @@ export fn charttable_add_glyphs(h: ?*anyopaque, pbf: [*]const u8, len: usize) ca
             return ERR_MEMORY;
     }
     _ = self.glyph_atlas.?.addRange(pbf[0..len]) catch return ERR_ARG;
-    self.glyphs_dirty = true;
     self.m.setAssets(.{
         .sprite = if (self.sprite) |*s| s else null,
         .glyph_atlas = &self.glyph_atlas.?,
@@ -1133,7 +1125,6 @@ export fn charttable_render(h: ?*anyopaque) callconv(.c) c_int {
     flushPendingImages(self);
     collectMissing(self);
     pumpResources(self);
-    syncAtlases(self);
     _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
     const drew = g.renderWindow(self.m.uniforms());
     if (drew) self.m.markDrawn();
@@ -1159,7 +1150,6 @@ export fn charttable_render_gles(h: ?*anyopaque, target: ?*const GlesTarget) cal
         flushPendingImages(self);
         collectMissing(self);
         pumpResources(self);
-        syncAtlases(self);
         _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
         const drew = g.renderFramebuffer(self.m.uniforms(), t.framebuffer, t.width, t.height);
         if (drew) self.m.markDrawn();
@@ -1177,7 +1167,6 @@ export fn charttable_snapshot_rgba(h: ?*anyopaque, dst: [*]u8, len: usize) callc
     _ = self.m.update() catch return ERR_MEMORY;
     flushPendingImages(self);
     collectMissing(self);
-    syncAtlases(self);
     _ = self.m.uploadIfChanged(g, &self.uploaded) catch return ERR_MEMORY;
     const px = g.renderOffscreen(self.gpa, self.m.uniforms()) catch return ERR_SURFACE;
     defer self.gpa.free(px);
@@ -1244,24 +1233,6 @@ export fn charttable_query(
     out.* = @ptrCast(self.query_json.items.ptr);
     if (out_len) |p| p.* = json.len;
     return std.math.cast(c_int, hits.len) orelse std.math.maxInt(c_int);
-}
-
-/// Push atlas pixels to the surface when they have changed. Sprite growth
-/// bumps Sprite.generation (the host's re-upload signal), glyph ranges set a
-/// dirty flag, and a re-attached surface starts empty.
-///
-/// Without this the batcher sees no atlases and DROPS every quads range: the
-/// map draws its fills and patterns and silently loses every icon and label.
-fn syncAtlases(self: *Handle) void {
-    const g = if (self.g) |*gg| gg else return;
-    if (self.glyph_atlas) |*ga| {
-        if (self.glyphs_dirty) {
-            const rgba = ga.toRgba(self.gpa) catch return;
-            defer self.gpa.free(rgba);
-            g.uploadGlyphAtlas(rgba, ga.width, ga.height) catch return;
-            self.glyphs_dirty = false;
-        }
-    }
 }
 
 /// Names the scene could not resolve are reported ONCE each, and the
@@ -2119,6 +2090,45 @@ test "capi: a feature with no color has the default color" {
     // The line reaches 10 points over the edge of the area.
     try p.expectAt(262, 200, .{ 0, 0, 0 });
     try p.expectAt(400, 200, white);
+}
+
+test "capi: a sheet of letters that grows does not change the letters on the screen" {
+    var p = try Picture.init(
+        \\{"id": "p", "type": "symbol", "source": "s", "source-layer": "p",
+        \\ "layout": {"text-field": "A", "text-font": ["f"], "text-size": 48}, "paint": {"text-color": "#0000ff"}}
+    , 512, 512, null);
+    defer p.deinit();
+    // A letter that is a filled square, and then more of them, so that the
+    // atlas needs more rows.
+    const cell = 48;
+    const a = testing.allocator;
+    const n = 60;
+    const rgba = try a.alloc(u8, cell * cell * n * 4);
+    defer a.free(rgba);
+    @memset(rgba, 255);
+    const one =
+        \\{"em_px": 48, "glyphs": {"65": [0, 0, 1, 1, 0, -1, 1, 1, 1]}}
+    ;
+    try testing.expectEqual(OK, charttable_set_glyph_sheet(p.h, one, one.len, rgba.ptr, cell, cell));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, blue);
+    // The others are empty, so a wrong place shows no ink.
+    @memset(rgba, 0);
+    var index: std.ArrayList(u8) = .empty;
+    defer index.deinit(a);
+    try index.appendSlice(a, "{\"em_px\": 48, \"glyphs\": {");
+    for (0..n) |i| {
+        const y: f64 = @floatFromInt(i);
+        try index.print(a, "{s}\"{d}\": [0, {d}, 1, {d}, 0, -1, 1, 1, 1]", .{ if (i == 0) "" else ",", 1000 + i, y / n, (y + 1) / n });
+    }
+    try index.appendSlice(a, "}}");
+    try testing.expectEqual(OK, charttable_set_glyph_sheet(p.h, index.items.ptr, index.items.len, rgba.ptr, cell, cell * n));
+    try p.draw();
+    try p.expectAt(128, 256, blue);
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, blue);
 }
 
 test "capi: a new paint value stays, and 1 says that it is on the screen" {

@@ -131,7 +131,7 @@ command charttable_render {
         synopsis {pub fn uploadIfChanged(self: *Map, g: *gpu.Gpu, state: *Uploaded) !bool}
         synopsis {pub fn renderWindow(self: *Gpu, u: Uniforms) bool}
         synopsis {pub fn markDrawn(self: *Map) void}
-        description {`uploadIfChanged` sends the scene to the `Gpu`. Keep one `Map.Uploaded` value for each `Gpu`. `renderWindow` draws with the uniforms of the camera, and `markDrawn` tells the map that the frame is on the screen. Upload the sprite and the glyph atlas before the scene: without them, the `Gpu` draws no symbol.}
+        description {`uploadIfChanged` sends the scene to the `Gpu`, and gives false when nothing changed. Keep one `Map.Uploaded` value for each `Gpu`. `renderWindow` draws with the uniforms of the camera, and `markDrawn` tells the map that the frame is on the screen. The sprite and the glyph atlas of `Map.setAssets` go with the scene.}
         code {
             // `uploaded` starts as charttable.map_object.Map.Uploaded{}.
             _ = try map.update();

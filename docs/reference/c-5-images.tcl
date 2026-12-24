@@ -12,7 +12,7 @@ command charttable_set_sprite {
 
         The PNG has 8 bits for each channel, as gray, gray with alpha, RGB, or RGBA, or it has a palette with 1, 2, 4, or 8 bits for each pixel. A PNG with interlace does not load. The two sides are at most 16,384 pixels. The width of the sheet is also the limit for the images that you add later.
 
-        The call waits for a build in progress, and the scene builds again.
+        The call waits for a build in progress, and the scene builds again. Until the new scene is ready, the map draws the earlier scene with the earlier sheet.
     }
     argument index_json { summary {The index as JSON.} }
     argument json_len { summary {The length of the index in bytes.} }
@@ -29,10 +29,13 @@ command charttable_set_sprite {
     zig {
         synopsis {pub fn load(alloc: Allocator, index_json: []const u8, sheet_png: []const u8) Error!Sprite}
         synopsis {pub fn setAssets(self: *Map, assets: Assets) void}
+        synopsis {pub fn retireSprite(self: *Map, old: sprites.Sprite) void}
         description {
             `load` is a function of `charttable.sprite.Sprite`, and copies its inputs. `Map.setAssets` binds the sprite and the glyph atlas in one call, so give the two each time. They must live until `Map.deinit`. The errors of `load` are `error.Malformed`, `error.Unsupported`, `error.AtlasFull`, and `error.OutOfMemory`.
 
-            A host that draws uploads the pixels with `Gpu.uploadSpriteAtlas(sprite.rgba, sprite.width, sprite.height)`, and again each time that `sprite.generation` changes.
+            `Map.uploadIfChanged` uploads the pixels of the sprite and of the glyph atlas together with the scene that uses them. A host does not upload them itself.
+
+            To replace the sprite, give the old one to `Map.retireSprite` in place of `deinit`, and then call `setAssets` with the new one. The scene on the screen needs the old pixels until the next scene is ready. The map frees the old sprite after that.
         }
         code {
             // Before the `defer map.deinit()`, so that the sprite lives longer.
@@ -145,7 +148,7 @@ command charttable_add_glyphs {
     see {charttable_set_glyph_sheet}
     zig {
         synopsis {pub fn addRange(self: *GlyphAtlas, pbf: []const u8) Error!usize}
-        description {`addRange` is a method of `charttable.glyphs.GlyphAtlas`, and gives the number of new glyphs. Make the atlas with `GlyphAtlas.init(gpa, charttable.glyphs.default_width)`. Call `Map.waitForBuild` before `addRange` and `Map.setAssets` after it. For the upload, `toRgba` gives the pixels, and `Gpu.uploadGlyphAtlas` gets them.}
+        description {`addRange` is a method of `charttable.glyphs.GlyphAtlas`, and gives the number of new glyphs. Make the atlas with `GlyphAtlas.init(gpa, charttable.glyphs.default_width)`. Call `Map.waitForBuild` before `addRange` and `Map.setAssets` after it. `Map.uploadIfChanged` uploads the atlas.}
     }
 }
 

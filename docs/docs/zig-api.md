@@ -28,7 +28,7 @@ The module exports the functions of the C API too, so a Zig program has the `cha
 | Surface | `charttable_attach_surface` | A `charttable.gpu.Gpu` of the host. |
 | Archives | The handle opens and closes them. | A `charttable.pmtiles.Reader` of the host. |
 | Tiles of the host | Callbacks | A `charttable.provider.Provider`, with `drain` and `respond`. |
-| Sprite and glyphs | The handle has them and uploads them. | A `charttable.sprite.Sprite` and a `charttable.glyphs.GlyphAtlas`, `Map.setAssets`, and an upload to the `Gpu`. |
+| Sprite and glyphs | The handle has them and uploads them. | A `charttable.sprite.Sprite` and a `charttable.glyphs.GlyphAtlas`, `Map.setAssets`. `Map.uploadIfChanged` uploads them with the scene. |
 | Missing images | A callback | The list `missing_images` of the scene. |
 
 ## A query with no surface
@@ -87,10 +87,9 @@ A host that draws does these steps for each frame:
 
 1. `Map.advance` with the elapsed time in seconds.
 2. `Map.update`.
-3. `Gpu.uploadSpriteAtlas` and `Gpu.uploadGlyphAtlas`, when the pixels changed.
-4. `Map.uploadIfChanged`, with one `Map.Uploaded` value for each `Gpu`.
-5. `Gpu.renderWindow` with `Map.uniforms`, the uniform block for the camera of this moment.
-6. `Map.markDrawn`. Without it, `Map.needsRedraw` is always true.
+3. `Map.uploadIfChanged`, with one `Map.Uploaded` value for each `Gpu`. It also uploads the sprite and the glyph atlas of the scene.
+4. `Gpu.renderWindow` with `Map.uniforms`, the uniform block for the camera of this moment.
+5. `Map.markDrawn`. Without it, `Map.needsRedraw` is always true.
 
 ## Threads
 
@@ -105,7 +104,7 @@ A host that draws does these steps for each frame:
 
 - The allocator of `Map.init` must be thread-safe.
 - Do not move the `Map` or a `Provider` in memory after the first `update`.
-- What you bind to a map must live until `Map.deinit`: the readers, the providers, the sprite, and the glyph atlas. Then free it. A `defer` for each part before the `defer` of the map gives this order.
+- What you bind to a map must live until `Map.deinit`: the readers, the providers, the sprite, and the glyph atlas. Then free it. Only a sprite that a new one replaces goes to `Map.retireSprite`. A `defer` for each part before the `defer` of the map gives this order.
 - `Map.scene` and `Map.styleDiagnostics` give pointers into the map. A scene is valid until the next `update` or `waitForBuild`.
 - A map without a `Gpu` of `setStagingGpu` has no GPU memory.
 

@@ -451,8 +451,15 @@ pub const GlyphAtlas = struct {
     /// uploadGlyphAtlas* take RGBA and the SDF shader samples .r. Caller
     /// owns the slice.
     pub fn toRgba(self: *const GlyphAtlas, a: Allocator) Allocator.Error![]u8 {
-        const out = try a.alloc(u8, @as(usize, self.width) * self.height * 4);
-        for (self.sdf, 0..) |v, i| out[i * 4 ..][0..4].* = .{ v, v, v, v };
+        return self.rowsToRgba(a, self.height);
+    }
+
+    /// The first `rows` rows of the atlas. A scene that was built before the
+    /// atlas grew needs a texture of the height at that time.
+    pub fn rowsToRgba(self: *const GlyphAtlas, a: Allocator, rows: u32) Allocator.Error![]u8 {
+        const n = @as(usize, self.width) * rows;
+        const out = try a.alloc(u8, n * 4);
+        for (self.sdf[0..n], 0..) |v, i| out[i * 4 ..][0..4].* = .{ v, v, v, v };
         return out;
     }
 

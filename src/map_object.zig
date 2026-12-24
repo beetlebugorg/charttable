@@ -212,6 +212,8 @@ pub const Map = struct {
     /// The sheet of signs that the scene on the screen was built with, and its
     /// height at that time. The texture has the same (uploadSprite).
     sheet: Sheet = .{},
+    /// The state of the glyph atlas when that scene was built.
+    letters: Letters = .{},
     /// The sheet of the scene on the screen, when the host has a new one
     /// already (retireSprite). It goes when a scene with the new one comes.
     retired: ?sprites.Sprite = null,
@@ -1295,11 +1297,16 @@ pub const Map = struct {
         /// the next image can begin.
         sprite: u32 = 0,
         row: u32 = 0,
+        /// The glyph atlas in the texture (uploadGlyphs).
+        letters: Letters = .{},
     };
 
     /// One sheet of signs at one height. The places of a scene are shares of
     /// the height, so they fit a texture of this sheet and height, and no other.
     pub const Sheet = struct { id: u64 = 0, height: u32 = 0 };
+    /// The glyph atlas at one time. It only grows, and a host keeps the same
+    /// one for the life of the Map.
+    pub const Letters = struct { generation: u32 = 0, height: u32 = 0 };
 
     /// Register the Gpu the build worker stages GPU scenes against. With one
     /// registered, a finished build lands in uploadIfChanged as adoptScene, a
@@ -1342,11 +1349,25 @@ pub const Map = struct {
     /// anything was sent. Split from drawing so a host can upload on a
     /// worker-fed frame boundary and draw whenever it likes.
     ///
-    /// The sheet of signs goes with the scene, in this one call: a sheet that
-    /// comes one frame before its scene shows a wrong sign for a buoy.
+    /// The sheet of signs and the glyph atlas go with the scene, in this one
+    /// call: a sheet that comes one frame before its scene shows a wrong sign
+    /// for a buoy, or a depth with no digits.
     pub fn uploadIfChanged(self: *Map, g: *gpu.Gpu, state: *Uploaded) !bool {
         const sprite = self.uploadSprite(g, state);
-        return try self.uploadScene(g, state) or sprite;
+        const letters = self.uploadGlyphs(g, state);
+        return try self.uploadScene(g, state) or sprite or letters;
+    }
+
+    /// The same for the glyph atlas. A letter that no scene uses yet waits.
+    fn uploadGlyphs(self: *Map, g: *gpu.Gpu, state: *Uploaded) bool {
+        const ga = self.assets.glyph_atlas orelse return false;
+        const now = self.letters;
+        if (now.height == 0 or std.meta.eql(now, state.letters)) return false;
+        const rgba = ga.rowsToRgba(self.gpa, now.height) catch return false;
+        defer self.gpa.free(rgba);
+        g.uploadGlyphAtlas(rgba, ga.width, now.height) catch return false;
+        state.letters = now;
+        return true;
     }
 
     /// Give the texture the sheet and the height that the places of the scene
@@ -1771,6 +1792,7 @@ pub const Map = struct {
         origin: cameras.Vec2 = .{ .x = 0, .y = 0 },
         zoom: f64 = 0,
         sheet: Sheet = .{},
+        letters: Letters = .{},
     };
 
     /// Everything a build needs from the CAMERA, read once on the owner
@@ -1989,8 +2011,9 @@ pub const Map = struct {
             .partial = deferred > 0,
             .origin = origin,
             .zoom = zoom,
-            // No image comes into the sheet during a build.
+            // No image and no glyph comes in during a build.
             .sheet = if (self.assets.sprite) |s| .{ .id = s.sheet, .height = s.height } else .{},
+            .letters = if (self.assets.glyph_atlas) |ga| .{ .generation = ga.generation, .height = ga.height } else .{},
         };
     }
 
@@ -2009,6 +2032,7 @@ pub const Map = struct {
         }
         self.built = st.built;
         self.sheet = st.sheet;
+        self.letters = st.letters;
         if (self.retired) |s| if (s.sheet != self.sheet.id) self.dropRetired();
         self.source_gone = false;
         self.live = st.arena;
