@@ -471,12 +471,13 @@ pub const Gpu = struct {
     /// an 11_0 device, skipping the software rasterizer. A machine with a
     /// discrete GPU and an integrated one should draw the chart on the discrete
     /// one; a machine with only WARP still opens, because a snapshot is worth
-    /// producing slowly.
+    /// producing slowly. CHARTTABLE_D3D12_WARP skips the hardware adapters,
+    /// so a test can run that path on a machine with a GPU.
     fn pickDevice(api: d3d.Api, factory: *d3d.IDXGIFactory4) !*d3d.ID3D12Device {
         var best: ?*d3d.ID3D12Device = null;
         var best_vram: usize = 0;
         var best_name: [128]u16 = @splat(0);
-        var i: u32 = 0;
+        var i: u32 = if (std.c.getenv("CHARTTABLE_D3D12_WARP") != null) 16 else 0;
         while (i < 16) : (i += 1) {
             var ad: ?*d3d.IDXGIAdapter1 = null;
             if (!d3d.ok(factory.EnumAdapters1(i, &ad)) or ad == null) break;
@@ -501,9 +502,10 @@ pub const Gpu = struct {
             return b;
         }
         // No hardware adapter took an 11_0 device. Ask for the software one by
-        // name rather than reporting no GPU at all.
+        // name rather than reporting no GPU at all. The id names the interface
+        // of the adapter that comes back: a factory id gives E_NOINTERFACE.
         var warp: ?*anyopaque = null;
-        if (d3d.ok(factory.v.EnumWarpAdapter(factory, &d3d.IID_IDXGIFactory4, &warp))) {
+        if (d3d.ok(factory.v.EnumWarpAdapter(factory, &d3d.IID_IDXGIAdapter, &warp))) {
             defer _ = @as(*d3d.IUnknown, @ptrCast(@alignCast(warp.?))).Release();
             var dev: ?*anyopaque = null;
             if (d3d.ok(api.D3D12CreateDevice(warp.?, d3d.D3D_FEATURE_LEVEL_11_0, &d3d.IID_ID3D12Device, &dev))) {
