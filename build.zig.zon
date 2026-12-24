@@ -21,8 +21,8 @@
             .lazy = true,
         },
         .libpng = .{
-            .url = "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.44.tar.gz",
-            .hash = "N-V-__8AAF9GXgBOG-9Fli-wPkVxDfX1YVk83NC29k421PfU",
+            .url = "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz",
+            .hash = "N-V-__8AALklYQB8O4neIy7xVIGTKkDqkIwe5uoN9ExqSXov",
             .lazy = true,
         },
     },

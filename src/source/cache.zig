@@ -1026,7 +1026,8 @@ pub const Cache = struct {
 
     /// The picture of a raster tile. PNG and WebP are decoded here. The
     /// decoder of the host gets each other kind, and a WebP when the build has
-    /// no libwebp. With libpng it gets no PNG.
+    /// no libwebp. With libpng it gets a PNG only when that is interlaced and
+    /// has 16 bits.
     fn decodeImage(self: *const Cache, a: Allocator, bytes: []const u8) ?Image {
         if (webp.looksLikeWebp(bytes)) {
             // Elevation tiles in particular are usually WebP.
@@ -1037,10 +1038,10 @@ pub const Cache = struct {
             if (libpng.have) {
                 // Measured about 1.6x our own reader on a real palette tile,
                 // and it reads the shapes ours declines.
-                const i = libpng.decode(a, bytes) catch return null;
-                return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
-            }
-            if (png.read(a, bytes)) |i| {
+                if (libpng.decode(a, bytes)) |i| {
+                    return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
+                } else |e| if (e != error.Unsupported) return null;
+            } else if (png.read(a, bytes)) |i| {
                 return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
             } else |e| if (e != error.Unsupported) return null;
         }
@@ -1289,6 +1290,7 @@ test "cache: the decoder of the host reads the pictures that charttable does not
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
     const good_png = try png.encode(arena.allocator(), &.{ 1, 2, 3, 255 }, 1, 1);
+    var deep: [libpng.gray16_interlaced.len / 2]u8 = undefined;
     const Case = struct { bytes: []const u8, size: u32, asks: u32 };
     const cases = [_]Case{
         .{ .bytes = "\xff\xd8\xff\x01\x01", .size = 256, .asks = 1 },
@@ -1298,6 +1300,7 @@ test "cache: the decoder of the host reads the pictures that charttable does not
         .{ .bytes = "<html>", .size = 0, .asks = 1 },
         .{ .bytes = good_png, .size = 1, .asks = 0 },
         .{ .bytes = good_png[0 .. good_png.len / 2], .size = 0, .asks = 0 }, // a damaged PNG
+        .{ .bytes = try std.fmt.hexToBytes(&deep, libpng.gray16_interlaced), .size = 0, .asks = 1 },
     };
     for ([_]?FakeDecoder{ .{}, .{ .lie = true }, null }) |maybe| {
         for (cases) |c| {

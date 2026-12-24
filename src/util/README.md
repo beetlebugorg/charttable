@@ -5,7 +5,7 @@ The files of this folder do not depend on the map. Read the one that you need.
 | File | What it does |
 |---|---|
 | `png.zig` | Reads and writes PNG in Zig. It reads the sprites, and the raster tiles in a build with `-Dlibpng=false`. |
-| `libpng.zig` | Reads PNG with libpng. It also reads the interlaced and 16-bit images that `png.zig` does not. |
+| `libpng.zig` | Reads PNG with libpng. It also reads the interlaced and 16-bit images that `png.zig` does not, but no image that is both. |
 | `webp.zig` | Reads WebP with libwebp. With `-Dwebp=false`, each call gives `error.Unsupported`. |
 | `lock.zig` | A lock that blocks in the kernel, and a sleep. |
 | `clock.zig` | The time of the system and a clock for the profile of a frame. |
