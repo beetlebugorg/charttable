@@ -310,6 +310,10 @@ pub const Map = struct {
     /// Updates spent waiting on tile supply for the next rebuild
     /// (SUPPLY_WAIT). Reset whenever a build starts.
     supply_wait: u32 = 0,
+    /// The picture on the screen still has tiles of a source that went. The
+    /// next scene must not wait for new tiles then: a slow or dead network
+    /// would leave the old chart up under the name of the new one.
+    source_gone: bool = false,
     /// Signature of the wanted set that supply_wait is timing. The clock
     /// resets when the set changes and keeps running when the same set is
     /// chosen again.
@@ -443,6 +447,7 @@ pub const Map = struct {
         for (self.bound.items, 0..) |b, i| {
             if (!std.mem.eql(u8, b.name, name)) continue;
             self.cache.removeSource(b.index);
+            self.source_gone = true; // after the wait above: that build had its tiles
             self.gpa.free(b.name);
             _ = self.bound.swapRemove(i);
             // A bucket of one of its tiles must not serve the next source.
@@ -826,7 +831,7 @@ pub const Map = struct {
                 // could never be reached.
                 const answered = self.wanted.items.len - pending;
                 const enough = answered * 2 >= self.wanted.items.len;
-                if (self.supply_wait <= SUPPLY_WAIT or !enough) {
+                if (!self.source_gone and (self.supply_wait <= SUPPLY_WAIT or !enough)) {
                     if (tr) self.traceLine("await-tiles", @intCast(have.items.len));
                     return tick;
                 }
@@ -1878,6 +1883,7 @@ pub const Map = struct {
             return;
         }
         self.built = st.built;
+        self.source_gone = false;
         self.live = st.arena;
         self.scene_generation += 1;
         self.paint_generation += 1;
@@ -1995,6 +2001,48 @@ fn settle(m: *Map) !void {
         @import("util/lock.zig").sleepMs(1);
     }
     return error.NeverSettled;
+}
+
+test "Map: the picture of a source that went goes too, also when the next one is silent" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    const Silent = struct {
+        fn fetch(_: ?*anyopaque, _: std.mem.Allocator, _: coord.TileId) caches.Fetch {
+            return .not_ready;
+        }
+    };
+    var silent = stub.source(14);
+    silent.fetch = Silent.fetch;
+
+    // Each round takes the source away at another moment of the first build.
+    for (0..12) |round| {
+        var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+        defer m.deinit();
+        try m.setStyleJson(test_style);
+        _ = try m.bindSource("chart", stub.source(14));
+        m.setViewport(512, 512);
+        m.setView(-76.4767, 38.9763, 14);
+        try settle(&m);
+        try testing.expect(m.scene().?.ranges.len > 0);
+        if (round > 0) {
+            m.setView(-76.4767, 38.9763, 14.0 + @as(f64, @floatFromInt(round)) * 0.02);
+            m.dirty = true;
+            for (0..round / 2) |_| _ = try m.update();
+        }
+
+        try m.setStyleJson(test_style);
+        m.unbindSource("chart");
+        _ = try m.bindSource("chart", silent);
+        // Far fewer updates than the wait for tiles.
+        var n: usize = 0;
+        while (n < 10 and m.scene().?.ranges.len > 0) : (n += 1) {
+            _ = try m.update();
+            m.waitForBuild();
+        }
+        try testing.expectEqual(@as(usize, 0), m.scene().?.ranges.len);
+    }
 }
 
 test "Map: a source that goes takes its tiles, and the next one of its name has its own" {
