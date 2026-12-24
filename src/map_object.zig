@@ -431,6 +431,10 @@ pub const Map = struct {
         if (self.style) |*s| s.deinit();
         self.style = parsed;
         self.style_generation += 1;
+        // The picture has the old style, such as another safety contour or the
+        // colors of the day, so it does not wait long for its tiles.
+        self.scene_holes = true;
+        self.build_holes = true;
         self.dirty = true;
     }
 
@@ -3189,6 +3193,34 @@ test "Map: one stalled tile stops holding the level back after the supply deadli
     try settle(&m);
     try testing.expectEqual(@as(usize, 0), m.pendingWanted());
     try testing.expectEqual(m.wanted.items.len, m.resident.items.len);
+}
+
+test "Map: a new style does not wait long for a stalled tile" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StragglerSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(16));
+    m.setViewport(512, 512);
+    m.setView(-76.4767, 38.9763, 13);
+    try settle(&m);
+    const gen = m.scene_generation;
+
+    stub.hold.store(true, .release);
+    defer stub.hold.store(false, .release);
+    m.setView(-76.4767, 38.9763, 14);
+    try m.setStyleJson(test_style);
+    // Half of the tiles must be there too, so the time is not exact.
+    var updates: u32 = 0;
+    while (m.scene_generation == gen and updates < COVERED_WAIT) : (updates += 1) {
+        _ = try m.update();
+        @import("util/lock.zig").sleepMs(2);
+    }
+    try testing.expect(m.pendingWanted() > 0);
+    try testing.expect(updates < SUPPLY_WAIT * 3);
 }
 
 test "Map: a raster level swap cross-fades instead of snapping" {
