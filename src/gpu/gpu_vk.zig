@@ -355,6 +355,11 @@ pub const Gpu = struct {
     /// store's generation moves — a plugin batch or a zoom step, not a frame.
     overlay_buf: Buffer = .{},
     overlay_count: u32 = 0,
+    /// The letters over it, and their paint (scene.Overlay).
+    overlay_qbuf: Buffer = .{},
+    overlay_qpbuf: Buffer = .{},
+    overlay_letters: u32 = 0,
+    overlay_halo: [4]f32 = .{ 0, 0, 0, 0 },
     overlay_gen: u64 = 0, // 0 = nothing uploaded yet (a built store is >= 1)
     /// The overlay pass's own frame uniform: the chart's, with the MVP
     /// rebuilt for the overlay's origin. setOverlay writes it, and it is
@@ -1726,18 +1731,30 @@ pub const Gpu = struct {
     /// The host's own geometry, drawn after the scene in the same pass so the
     /// two cannot tear apart. `generation` only moves when the vertices
     /// changed, so a still overlay re-uploads nothing.
-    pub fn setOverlay(self: *Gpu, verts: []const scene.OverlayVertex, generation: u64, u: Uniforms) !void {
+    pub fn setOverlay(self: *Gpu, o: scene.Overlay, u: Uniforms) !void {
         self.mu.lock();
         defer self.mu.unlock();
         self.overlay_u = u;
-        if (generation == self.overlay_gen) return;
-        self.overlay_gen = generation;
+        if (o.generation == self.overlay_gen) return;
+        self.overlay_gen = o.generation;
         self.freeOverlayBuf();
-        if (verts.len == 0) return;
-        const bytes = std.mem.sliceAsBytes(verts);
-        self.overlay_buf = try self.createBuffer(bytes.len, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true);
-        @memcpy(self.overlay_buf.mapped.?[0..bytes.len], bytes);
-        self.overlay_count = @intCast(verts.len);
+        self.overlay_halo = o.halo;
+        if (o.triangles.len > 0) {
+            self.overlay_buf = try self.overlayBuffer(std.mem.sliceAsBytes(o.triangles));
+            self.overlay_count = @intCast(o.triangles.len);
+        }
+        const letters = o.drawnLetters();
+        if (letters.len > 0) {
+            self.overlay_qbuf = try self.overlayBuffer(std.mem.sliceAsBytes(letters));
+            self.overlay_qpbuf = try self.overlayBuffer(std.mem.sliceAsBytes(o.letter_paint));
+            self.overlay_letters = @intCast(letters.len);
+        }
+    }
+
+    fn overlayBuffer(self: *Gpu, bytes: []const u8) !Buffer {
+        const b = try self.createBuffer(bytes.len, vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true);
+        @memcpy(b.mapped.?[0..bytes.len], bytes);
+        return b;
     }
 
     pub fn clearOverlay(self: *Gpu) void {
@@ -1752,13 +1769,15 @@ pub const Gpu = struct {
     }
 
     fn freeOverlayBuf(self: *Gpu) void {
-        if (self.overlay_buf.buf != null) {
+        const bufs = [_]*Buffer{ &self.overlay_buf, &self.overlay_qbuf, &self.overlay_qpbuf };
+        for (bufs) |b| if (b.buf != null) {
             // The frame in flight may still be reading it — the same wait
             // clearRasterFrame takes.
             _ = vk.vkWaitForFences(self.device, 1, &self.fence, vk.VK_TRUE, std.math.maxInt(u64));
-            self.destroyBuffer(&self.overlay_buf);
-        }
+            self.destroyBuffer(b);
+        };
         self.overlay_count = 0;
+        self.overlay_letters = 0;
     }
 
     /// Draw the overlay LAST — after the raster underlay and the whole chart,
@@ -1767,6 +1786,31 @@ pub const Gpu = struct {
     /// the overlay's origin rather than the chart's. It goes in the ring like every
     /// other draw's, on set 1.
     fn recordOverlay(self: *Gpu, cmd: vk.VkCommandBuffer) void {
+        self.recordOverlayTriangles(cmd);
+        self.recordOverlayLetters(cmd);
+    }
+
+    /// The letters, with the pipeline and the atlas of the map's own text.
+    /// With no glyph atlas they do not draw, and the triangles still do.
+    fn recordOverlayLetters(self: *Gpu, cmd: vk.VkCommandBuffer) void {
+        if (self.overlay_letters == 0) return;
+        const pipe = self.sdf_pipeline orelse return;
+        const tex = self.glyph_tex orelse return;
+        vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        const bufs = [3]vk.VkBuffer{ self.overlay_qbuf.buf, self.overlay_qpbuf.buf, self.overlay_qpbuf.buf };
+        const offs = [3]u64{ 0, 0, 0 };
+        vk.vkCmdBindVertexBuffers(cmd, 0, 3, &bufs, &offs);
+        var uu = self.overlay_u;
+        uu.color = self.overlay_halo;
+        const off = self.pushUniform(&uu) orelse return;
+        const layout = self.pipe_layout;
+        vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &self.vtx_uni_set, 1, &off);
+        vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &tex.dset, 0, null);
+        vk.vkCmdBindDescriptorSets(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 3, 1, &self.frag_uni_set, 1, &off);
+        vk.vkCmdDraw(cmd, self.overlay_letters, 1, 0, 0);
+    }
+
+    fn recordOverlayTriangles(self: *Gpu, cmd: vk.VkCommandBuffer) void {
         if (self.overlay_count == 0 or self.overlay_buf.buf == null) return;
         const pipe = self.overlay_pipeline orelse return;
         vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -2536,6 +2580,13 @@ pub const Gpu = struct {
         vk.vkDestroyInstance(self.instance, null);
     }
 };
+
+test "vulkan: the letters of the host draw over its triangles" {
+    if (comptime c_vk.android) return error.SkipZigTest;
+    var g = Gpu.init(.{ .width = 64, .height = 64 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    try @import("overlay_test.zig").run(&g, Uniforms);
+}
 
 test "vulkan: a shared texture exports its memory, and the handle outlives it" {
     if (comptime builtin.os.tag != .linux or c_vk.android) return error.SkipZigTest;

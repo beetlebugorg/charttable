@@ -62,6 +62,28 @@ pub const OverlayVertex = extern struct {
     a: f32,
 };
 
+/// The host's own drawing above the map: triangles, and letters over them.
+/// All positions are world units from one origin, the one that the uniforms
+/// of Gpu.setOverlay are built for. The slices are borrowed for the call.
+pub const Overlay = struct {
+    /// Changes when a list or the glyph atlas changes. With the generation of
+    /// the last call, the backend uploads nothing. 0 is reserved.
+    generation: u64,
+    triangles: []const OverlayVertex = &.{},
+    /// Six for each letter. The UV is the one of the regular glyph atlas.
+    /// The host sets the zoom window to always visible, and `depth` to 0.
+    letters: []const Quad = &.{},
+    /// One for each vertex of `letters`.
+    letter_paint: []const PaintVertex = &.{},
+    /// The color around a letter with a `weight` above 0.
+    halo: [4]f32 = .{ 0, 0, 0, 0 },
+
+    /// The letters to upload: none when the two lists do not fit together.
+    pub fn drawnLetters(o: Overlay) []const Quad {
+        return if (o.letters.len == o.letter_paint.len) o.letters else &.{};
+    }
+};
+
 /// One triangle vertex (stream A). 28 bytes.
 pub const Vertex = extern struct {
     x: f32, // tile-local world units (world - tile NW corner)
