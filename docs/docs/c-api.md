@@ -80,7 +80,7 @@ Two maps are independent, so two threads can use two maps at the same time. A ma
 
 | Limit | Value |
 |---|---|
-| Sources of one map | 8 |
+| Sources of one map at one time | 8 |
 | Tiles of one view, for all sources | 256 |
 | Style document | 16 MiB |
 | JSON of one property or filter | 1 MiB |
@@ -88,7 +88,7 @@ Two maps are independent, so two threads can use two maps at the same time. A ma
 | Tile that the host gives | 32 MiB |
 | Side of an image, a sprite sheet, or a glyph sheet | 16,384 pixels |
 
-There is no function that removes a source or gives back its slot.
+`charttable_remove_source` takes a source away, and the next one gets its place.
 
 ## Structs
 

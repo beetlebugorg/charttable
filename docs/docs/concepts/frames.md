@@ -75,7 +75,7 @@ These functions move it:
 
 - The zoom stays in the range of `charttable_set_zoom_range`, from 0 to 24 by default.
 - The view stops at the north and south edges of the map. It goes around the world to the east and west.
-- To turn the view, give a new bearing to `charttable_set_view`.
+- To turn the view, call `charttable_set_view_up` with the compass direction that is up.
 - One tick moves an animation by at most 33 ms, also after a long pause. So a slow frame makes an animation longer, and the view does not jump.
 
 `charttable_screen_to_geo` and `charttable_geo_to_screen` convert between a point of the view and a position on the earth.

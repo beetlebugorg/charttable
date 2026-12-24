@@ -37,7 +37,7 @@ Fills and lines have no antialiasing. The C API has no option for it.
 - **No JPEG decoder inside.** A raster tile is PNG or WebP. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/), and with none it is a failed tile.
 - **PMTiles.** The reader opens version 3, with gzip or no compression. An archive with brotli or zstd does not draw. `charttable_add_source_pmtiles` draws vector archives only.
 - **MLT.** The reader has a subset of the format: the subset that the encoder of tile57 writes.
-- **Limits.** One map has at most eight sources, and there is no function that removes one. One view asks for at most 256 tiles.
+- **Limits.** One map has at most eight sources at one time. One view asks for at most 256 tiles.
 - **No report of a failed tile.** The API does not tell the host that a tile did not decode. `charttable_idle` counts such a tile as answered.
 
 ## Queries
@@ -63,7 +63,7 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed this fault.
 
 | Fault | Workaround |
 |---|---|
-| A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
+| A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | For the compass direction at the top, call `charttable_set_view_up`. |
 
 ## Platforms
 

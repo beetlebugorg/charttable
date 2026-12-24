@@ -53,7 +53,9 @@ typedef struct {
     double lat;
     double zoom;
     double bearing_deg; /* a positive value turns the picture clockwise: the
-                         * opposite sign of `bearing` in the style spec */
+                         * opposite sign of `bearing` in the style spec. For
+                         * the compass direction that is up, use
+                         * charttable_set_view_up */
 } charttable_view;
 
 /* Called once per image name the style asks for and the sprite cannot
@@ -243,6 +245,13 @@ typedef struct {
 int charttable_add_source_provided_opts(charttable *, const char *name,
                                         const charttable_provided_opts *);
 
+/* Take a source away, of any kind, with its tiles and its open requests. An
+ * answer that comes later is ignored. A chart holds 8 sources, and this gives
+ * the place back. Call it before you set the style of another publisher: two
+ * styles often use one name for two places, and the tiles of the first would
+ * show in the second. A name with no source is no error. */
+int charttable_remove_source(charttable *, const char *name);
+
 /* Answer one request. status 0 = bytes attached, 1 = no tile there, 2 = tried
  * and failed. Only status 0 reads `bytes`, which is copied before this
  * returns. Status 1 is remembered. After status 2 the map asks again for a tile
@@ -326,6 +335,17 @@ void charttable_remove_image(charttable *, const char *name);
 
 void charttable_set_view(charttable *, const charttable_view *);
 void charttable_get_view(charttable *, charttable_view *);
+
+/* The same, with the compass direction that is up: 0 has north at the top, and
+ * 90 has east there, as `bearing` in the style spec. The direction is from
+ * TRUE north, and not from magnetic north. A value that is not a
+ * finite number gives CHARTTABLE_ERR_ARG and moves nothing. */
+int charttable_set_view_up(charttable *, double lon, double lat, double zoom,
+                           double up_deg);
+/* The compass direction that is up, from 0 to 360, also after
+ * charttable_set_view. */
+double charttable_get_view_up(charttable *);
+
 void charttable_pan(charttable *, float dx_pt, float dy_pt);
 void charttable_zoom_at(charttable *, double dzoom, float x_pt, float y_pt);
 

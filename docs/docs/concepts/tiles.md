@@ -13,7 +13,7 @@ A style gives a name and a type to each source. The host binds the name to a pla
 
 - A map has at most eight sources. The ninth gives `CHARTTABLE_ERR_SOURCE`.
 - A source that no call binds draws no tiles. It does not keep the map from being idle.
-- No function removes a source. Close the map to release its archives.
+- `charttable_remove_source` takes a source away with its tiles, and the next one gets its place. Close the map to release its archives.
 
 ## The formats
 
