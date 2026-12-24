@@ -755,10 +755,11 @@ const OPAQUE_ALPHA: u8 = 255;
 
 /// One triangle around the view, for a background with a pattern. One, and not
 /// a quad, because the seam of two would cross the view. The scene stays on the
-/// screen while the camera moves, until the next build, so it reaches far past
-/// the largest window: 2^17 px to each side, 32 windows of 4096 px.
+/// screen while the camera moves, until the next build, and with a dead network
+/// that can be many zoom levels later. So it reaches 2^26 px to each side: 13
+/// levels further out, it still covers a window of 16384 px.
 fn coverView(zoom: f64, depth: f32) [3]types.Vertex {
-    const r: f32 = @floatCast(@exp2(17.0 - zoom) / 512.0);
+    const r: f32 = @floatCast(@exp2(26.0 - zoom) / 512.0);
     var out: [3]types.Vertex = undefined;
     for (&out, [_][2]f32{ .{ -r, -r }, .{ 3 * r, -r }, .{ -r, 3 * r } }) |*v, p| {
         v.* = .{ .x = p[0], .y = p[1], .ox = 0, .oy = 0, .zmin = 0, .zmax = std.math.maxInt(u16), .flags = 0, .depth = depth };
@@ -1988,6 +1989,16 @@ fn testTile(a: std.mem.Allocator) !mvt.Tile {
         }),
     };
     return .{ .layers = try a.dupe(mvt.Layer, &.{ area_layer, line_layer }) };
+}
+
+test "coverView: the pattern still covers a large window 13 levels further out" {
+    for ([_]f64{ 0, 14, 24 }) |zoom| {
+        const px = 512.0 * @exp2(zoom - 13);
+        const v = coverView(zoom, 0.5);
+        try std.testing.expect(-v[0].x * px >= 8192 and -v[0].y * px >= 8192);
+        // The long side goes through the opposite corner of that window.
+        try std.testing.expect((v[1].x + v[1].y) * px >= 2 * 8192);
+    }
 }
 
 test "buildScene: background, filtered fill, data-driven color, line" {
