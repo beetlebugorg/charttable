@@ -278,7 +278,7 @@ int charttable_set_tile_decoder(charttable *, charttable_tile_decode_fn cb,
 /* Only inside a charttable_tile_decode_fn. Gives w * h * 4 bytes for the
  * pixels: rows from the top, with no gap, each pixel as red, green, blue, and
  * alpha that is not multiplied into the colors. charttable owns the memory. It
- * starts as zeros, so set the alpha. NULL when a side is 0 or more than 16384,
+ * starts as zeros, so set the alpha. NULL when a side is 0 or more than 4096,
  * or when an allocation fails: then do not return 0. */
 uint8_t *charttable_tile_pixels(charttable_tile_image *out, uint32_t w,
                                 uint32_t h);

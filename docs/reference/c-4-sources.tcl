@@ -144,7 +144,7 @@ command charttable_set_tile_decoder {
                                 void *user);}
     summary {Sets the function that decodes the raster tiles that charttable cannot read, such as JPEG.}
     description {
-        charttable reads PNG and WebP. It gives each other picture of a raster source to this function. It also gives it a PNG or a WebP picture that the build cannot read, but not a damaged one. With no function, or when the function does not give 0, the tile counts in `charttable_failed_tiles`.
+        charttable reads PNG and WebP. It gives each other picture of a raster source to this function. It also gives it a WebP picture when the build has no libwebp. A damaged PNG or WebP picture is a failed tile at once. With no function, or when the function does not give 0, the tile counts in `charttable_failed_tiles`.
 
         Set the function before the first source of the map. After it, the call gives `CHARTTABLE_ERR_SOURCE` and changes nothing.
 
@@ -191,8 +191,8 @@ command charttable_tile_pixels {
         charttable owns the memory. Do not free it, and do not keep it after the function returns. A second call in the same function gives new memory for a new size.
     }
     argument out { summary {The pointer that the function got.} }
-    argument w { summary {The width in pixels, from 1 to 16384.} }
-    argument h { summary {The height in pixels, from 1 to 16384.} }
+    argument w { summary {The width in pixels, from 1 to 4096.} }
+    argument h { summary {The height in pixels, from 1 to 4096.} }
     returns {The memory. NULL when a side is out of its range, or when an allocation failed. Then the function must not return 0.}
     see {charttable_set_tile_decoder}
 }

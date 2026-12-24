@@ -33,7 +33,6 @@ const coord = @import("source/coord.zig");
 const gpu = @import("gpu/gpu.zig");
 const Lock = @import("util/lock.zig").Lock;
 const jsondepth = @import("util/jsondepth.zig");
-const png = @import("util/png.zig");
 
 /// Status codes. 0 is success; everything else is negative so `if (rc)` in C
 /// reads as "something went wrong".
@@ -677,7 +676,7 @@ fn decodeTile(ptr: ?*anyopaque, arena: std.mem.Allocator, bytes: []const u8) ?ca
 export fn charttable_tile_pixels(out: ?*TileImage, w: u32, h: u32) callconv(.c) ?[*]u8 {
     const o = out orelse return null;
     o.image = null;
-    if (w == 0 or h == 0 or w > png.max_dim or h > png.max_dim) return null;
+    if (w == 0 or h == 0 or w > caches.Decoder.max_dim or h > caches.Decoder.max_dim) return null;
     const px = o.arena.alloc(u8, @as(usize, w) * h * 4) catch return null;
     @memset(px, 0);
     o.image = .{ .w = w, .h = h, .rgba = px };
@@ -1517,7 +1516,7 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
         .{ .size = 512, .draws = true },
         .{ .size = 256, .tile = .cut },
         .{ .size = 256, .tile = .no_pixels },
-        .{ .size = png.max_dim + 1 },
+        .{ .size = caches.Decoder.max_dim + 1 },
         .{ .size = 256, .decoder = false },
     }) |case| {
         const h = charttable_open(&.{ .workers = 3 }) orelse return error.OpenFailed;

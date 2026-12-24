@@ -115,7 +115,7 @@ pub const ReadError = error{
 const sig = [8]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
 /// Dimension cap: bounds every allocation (16384² RGBA = 1 GiB worst case)
 /// so hostile headers cannot ask for arbitrary memory.
-pub const max_dim: u32 = 16384;
+const max_dim: u32 = 16384;
 
 /// Whether these bytes start as each PNG does.
 pub fn looksLikePng(bytes: []const u8) bool {

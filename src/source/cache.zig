@@ -119,6 +119,10 @@ pub const Image = struct {
 /// time. It allocates the pixels from `arena`, and gives null for a picture
 /// that it cannot read. `ptr` must live until `Cache.deinit`.
 pub const Decoder = struct {
+    /// The longest side of a picture. A file names its size in its first
+    /// bytes, so a broken one of a few bytes could ask for gigabytes.
+    pub const max_dim: u32 = 4096;
+
     ptr: ?*anyopaque = null,
     decode: *const fn (ptr: ?*anyopaque, arena: Allocator, bytes: []const u8) ?Image,
 };
@@ -873,8 +877,8 @@ pub const Cache = struct {
     }
 
     /// The picture of a raster tile. PNG and WebP are decoded here. The
-    /// decoder of the host gets each other kind, and the pictures that this
-    /// build declines. It does not get a damaged PNG or WebP.
+    /// decoder of the host gets each other kind, and a WebP when the build has
+    /// no libwebp. With libpng it gets no PNG.
     fn decodeImage(self: *const Cache, a: Allocator, bytes: []const u8) ?Image {
         if (webp.looksLikeWebp(bytes)) {
             // Elevation tiles in particular are usually WebP.
@@ -895,7 +899,7 @@ pub const Cache = struct {
         const d = self.decoder orelse return null;
         const img = d.decode(d.ptr, a, bytes) orelse return null;
         // The upload reads w * h * 4 bytes, whatever the decoder gave.
-        if (img.w == 0 or img.h == 0 or img.w > png.max_dim or img.h > png.max_dim) return null;
+        if (img.w == 0 or img.h == 0 or img.w > Decoder.max_dim or img.h > Decoder.max_dim) return null;
         if (img.rgba.len != @as(usize, img.w) * img.h * 4) return null;
         return img;
     }
