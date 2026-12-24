@@ -542,19 +542,22 @@ pub const ProgCache = struct {
 
 pub const LayerFilter = enum {
     all,
-    /// fill, line and background: layers whose layout depends on ONE tile
-    /// and nothing else, so a build of them caches per tile.
+    /// fill and line: layers whose layout depends on ONE tile and nothing
+    /// else, so a build of them caches per tile.
     tile_local,
-    /// symbol and raster. Symbols collide against the whole resident set, so
+    /// symbol, raster, and background. A background lies over the whole
+    /// view, also where no tile is, so a build per tile would draw its
+    /// pattern in the wrong places.
+    /// Symbols collide against the whole resident set, so
     /// a per-tile collider would let labels overlap at every seam; raster
     /// tiles borrow image memory the tile cache owns, so caching them per
-    /// tile would outlive the eviction that frees it. Both are built once
+    /// tile would outlive the eviction that frees it. They are built once
     /// over everything.
     global,
 
     fn admits(self: LayerFilter, kind: properties.LayerType) bool {
         const is_global = kind == .symbol or kind == .raster or
-            kind == .hillshade or kind == .color_relief;
+            kind == .hillshade or kind == .color_relief or kind == .background;
         return switch (self) {
             .all => true,
             .tile_local => !is_global,
@@ -750,6 +753,19 @@ fn layerDepth(i: usize, n: usize) f32 {
 
 const OPAQUE_ALPHA: u8 = 255;
 
+/// One triangle around the view, for a background with a pattern. One, and not
+/// a quad, because the seam of two would cross the view. The scene stays on the
+/// screen while the camera moves, until the next build, so it reaches far past
+/// the largest window: 2^17 px to each side, 32 windows of 4096 px.
+fn coverView(zoom: f64, depth: f32) [3]types.Vertex {
+    const r: f32 = @floatCast(@exp2(17.0 - zoom) / 512.0);
+    var out: [3]types.Vertex = undefined;
+    for (&out, [_][2]f32{ .{ -r, -r }, .{ 3 * r, -r }, .{ -r, 3 * r } }) |*v, p| {
+        v.* = .{ .x = p[0], .y = p[1], .ox = 0, .oy = 0, .zmin = 0, .zmax = std.math.maxInt(u16), .flags = 0, .depth = depth };
+    }
+    return out;
+}
+
 /// Build one scene from the style and the offered tiles.
 ///
 /// `arena` owns the output (reset it per rebuild). Tiles the style never
@@ -824,6 +840,29 @@ pub fn buildSceneWithRasters(
         }
         switch (sl.kind) {
             .background => {
+                // The pattern disables the color, as in the style spec.
+                if (sl.get("background-pattern") != null) {
+                    const cell = patternFor(arena, sl, "background-pattern", &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
+                    if (cell == types.NO_PATTERN) continue;
+                    try ranges.append(arena, .{
+                        .first = @intCast(indices.items.len),
+                        .count = 3,
+                        .paint_key = @intCast(layer_i),
+                        .pattern = cell,
+                        .kind = .pattern,
+                        .prim = .triangles,
+                    });
+                    const first: u32 = @intCast(verts.items.len);
+                    for (coverView(view.zoom, layerDepth(layer_i, n_layers)), 0..) |v, i| {
+                        try verts.append(arena, v);
+                        try indices.append(arena, first + @as(u32, @intCast(i)));
+                        // The streams of color stay parallel. The pattern
+                        // pipeline does not read them.
+                        try paint.append(arena, .{ .color = .{ 255, 255, 255, 255 } });
+                        try paint_hi.append(arena, .{ .color = .{ 255, 255, 255, 255 } });
+                    }
+                    continue;
+                }
                 if (resolveProp(sl, "background-color")) |pv| {
                     const v = evalProp(arena, pv, &ctx, .null, &out.eval_errors);
                     if (asColor(v)) |c| {
@@ -1031,7 +1070,7 @@ pub fn buildSceneWithRasters(
                             // name. An unresolvable name draws NOTHING: a
                             // flat polygon would bury the fills the hatch was
                             // meant to overlay (the bug the old skip hid).
-                            const want = patternFor(arena, sl, &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
+                            const want = patternFor(arena, sl, "fill-pattern", &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
                             if (want == types.NO_PATTERN) continue;
                             if (want != run_pattern and indices.items.len > run_first) {
                                 try ranges.append(arena, .{
@@ -1612,13 +1651,14 @@ pub fn concatScenes(arena: std.mem.Allocator, parts: []const ScenePart) !Built {
     return out;
 }
 
-/// Resolve a pattern-fill layer's cell for the current feature, interning it
+/// Resolve the cell that the pattern property `prop` of a layer names, interning it
 /// in the scene's pattern list. Returns NO_PATTERN when the name is empty or
 /// the sprite has no such cell (the name goes to `missing` so the host's
 /// missing-image hook can bake it and rebuild).
 fn patternFor(
     arena: std.mem.Allocator,
     sl: *const styles.Layer,
+    prop: []const u8,
     ctx: *eval_mod.Context,
     assets: Assets,
     patterns: *std.ArrayList(types.PatternCell),
@@ -1626,7 +1666,7 @@ fn patternFor(
     missing: *std.StringArrayHashMapUnmanaged(void),
     errors: *usize,
 ) u32 {
-    const name = strProp(sl, "fill-pattern", arena, ctx, errors) orelse return types.NO_PATTERN;
+    const name = strProp(sl, prop, arena, ctx, errors) orelse return types.NO_PATTERN;
     if (name.len == 0) return types.NO_PATTERN;
     if (ids.get(name)) |id| return id;
 

@@ -2118,6 +2118,42 @@ test "capi: a pattern moves with the map, also over a new build" {
     }
 }
 
+test "capi: the pattern of a background lies on the whole view, under the other layers" {
+    var p = try Picture.init(
+        \\{"id": "g", "type": "background", "paint": {"background-color": "#0000ff", "background-pattern": "dots"}},
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": "#00ff00"}}
+    , 256, 256, null);
+    defer p.deinit();
+    try p.settle();
+    try testing.expectEqualStrings("dots", std.mem.sliceTo(&Picture.names[0], 0));
+    // The left half of the cell is red, and the right half has holes. The
+    // white below comes from the first background, and the blue draws nowhere.
+    const cell = [4 * 4]u8{ 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try testing.expectEqual(OK, charttable_add_image(p.h, "dots", &cell, 4, 1, 1.0));
+
+    // The west half of the tile 0/0/0 is green. The other views have no fill.
+    const views = [_]struct { View, f64 }{
+        .{ .{ .lon = 0, .lat = 0, .zoom = 0 }, 0.5 },
+        .{ .{ .lon = 0, .lat = 0, .zoom = 0, .bearing_deg = 45 }, 0.5 },
+        .{ .{ .lon = 90.3, .lat = 40, .zoom = 14 }, 0 },
+        .{ .{ .lon = 90.3, .lat = 40, .zoom = 22, .bearing_deg = 30 }, 0 },
+    };
+    for (views) |v| {
+        if (v[1] == 0) _ = charttable_set_layer_visibility(p.h, "f", 0);
+        charttable_set_view(p.h, &v[0]);
+        try p.settle();
+        try p.draw();
+        var n = [3]f64{ 0, 0, 0 };
+        for (0..256 * 256) |i| {
+            for ([_][3]u8{ red, white, green }, &n) |want, *k| {
+                if (std.meta.eql(p.px[i * 4 ..][0..3].*, want)) k.* += 1.0 / (256.0 * 256.0);
+            }
+        }
+        const half = (1 - v[1]) / 2;
+        for ([_]f64{ half, half, v[1] }, n) |want, got| try testing.expectApproxEqAbs(want, got, 0.01);
+    }
+}
+
 test "capi: a layout property waits for the build" {
     const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
     defer charttable_close(h);
