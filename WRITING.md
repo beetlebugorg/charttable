@@ -37,7 +37,16 @@ A condition, a place, or a step may stand first, when the sentence is only true 
 - Dramatic negatives: "And ran nothing."
 - Aphorisms and figures of speech.
 - Fragments for emphasis. Write the full sentence.
-- Personified subjects: "The fix buys us."
+- Personified subjects: "The fix buys us." Code does not speak, know, want, or think. Only a person does. Write what the program or the file does:
+
+  | Not this | This |
+  |---|---|
+  | One file says what is in the window, and the other says how it looks. | The script puts the widgets into the window, and the stylesheet sets their colors and fonts. |
+  | ztk cannot know that you meant `TButton`. | ztk finds no widget with the name `Tbutton`. |
+  | `tile57 cells` tells you the scale. | `tile57 cells` prints the scale. |
+  | A map thinks in zoom levels. | A map uses zoom levels. |
+  | MapLibre wants the symbols in one file. | MapLibre reads the symbols from one file. |
+  | S-52 asks for a line. | S-52 requires a line. |
 - Filler verbs: carries, takes, brings, lands, sits. Use has, is, or goes in. "Takes" is correct for time: "It takes five minutes." "Land" is correct only for the lander (PROCESS.md).
 - Editorial asides: "Worth noting."
 - Lists of three built for rhythm.
