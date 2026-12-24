@@ -809,8 +809,20 @@ pub const Gpu = struct {
         rp.pAttachments = &atts;
         rp.subpassCount = 1;
         rp.pSubpasses = &sub;
-        rp.dependencyCount = 1;
-        rp.pDependencies = &dep;
+        // renderOffscreen copies the image out in the same command buffer. The
+        // copy waits for the drawing and for the change of the layout at the
+        // end of the pass: an implicit dependency waits for neither. Each pass
+        // has the two, because passes that share a pipeline must agree here.
+        var copy = std.mem.zeroes(vk.VkSubpassDependency);
+        copy.srcSubpass = 0;
+        copy.dstSubpass = vk.VK_SUBPASS_EXTERNAL;
+        copy.srcStageMask = vk.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        copy.srcAccessMask = vk.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        copy.dstStageMask = vk.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        copy.dstAccessMask = vk.VK_ACCESS_TRANSFER_READ_BIT;
+        const deps = [2]vk.VkSubpassDependency{ dep, copy };
+        rp.dependencyCount = deps.len;
+        rp.pDependencies = &deps;
         var pass: vk.VkRenderPass = null;
         try check(vk.vkCreateRenderPass(self.device, &rp, null, &pass), "vkCreateRenderPass");
         return pass;
@@ -2222,6 +2234,12 @@ pub const Gpu = struct {
         region.imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0, .baseArrayLayer = 0, .layerCount = 1 };
         region.imageExtent = .{ .width = self.width, .height = self.height, .depth = 1 };
         vk.vkCmdCopyImageToBuffer(self.cmd, self.off_img, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.download.buf, 1, &region);
+        // The CPU reads the buffer after the fence.
+        var host = std.mem.zeroes(vk.VkMemoryBarrier);
+        host.sType = vk.VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        host.srcAccessMask = vk.VK_ACCESS_TRANSFER_WRITE_BIT;
+        host.dstAccessMask = vk.VK_ACCESS_HOST_READ_BIT;
+        vk.vkCmdPipelineBarrier(self.cmd, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, null, 0, null);
         try check(vk.vkEndCommandBuffer(self.cmd), "end cmd");
         var si = std.mem.zeroes(vk.VkSubmitInfo);
         si.sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO;
