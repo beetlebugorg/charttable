@@ -337,7 +337,8 @@ void charttable_set_view(charttable *, const charttable_view *);
 void charttable_get_view(charttable *, charttable_view *);
 
 /* The same, with the compass direction that is up: 0 has north at the top, and
- * 90 has east there, as `bearing` in the style spec. A value that is not a
+ * 90 has east there, as `bearing` in the style spec. The direction is from
+ * TRUE north, and not from magnetic north. A value that is not a
  * finite number gives CHARTTABLE_ERR_ARG and moves nothing. */
 int charttable_set_view_up(charttable *, double lon, double lat, double zoom,
                            double up_deg);

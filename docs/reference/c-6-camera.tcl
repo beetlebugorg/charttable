@@ -56,6 +56,8 @@ command charttable_set_view_up {
     summary {Moves the camera, and puts a compass direction at the top.}
     description {
         The call does the same as `charttable_set_view`, with another way to say the turn. With `up_deg` 0, north is at the top. With 90, east is there. This is the `bearing` of the style spec, and the course of a boat for a map with the course at the top.
+
+        The direction is from true north. A compass and many other instruments give a magnetic course, and the two can be 15 degrees or more apart. Add the variation of the place first.
     }
     argument lon { summary {The longitude in degrees.} }
     argument lat { summary {The latitude in degrees.} }
@@ -66,7 +68,7 @@ command charttable_set_view_up {
     status CHARTTABLE_ERR_ARG {A value is not a finite number. The camera does not move.}
     code c {
         /* The course of the boat is at the top. */
-        charttable_set_view_up(ct, boat.lon, boat.lat, 14, boat.course_deg);
+        charttable_set_view_up(ct, boat.lon, boat.lat, 14, boat.course_true_deg);
     }
     see {charttable_get_view_up charttable_set_view}
     zig {
