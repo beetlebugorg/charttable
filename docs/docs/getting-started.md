@@ -139,9 +139,6 @@ A computer with no GPU device gives `attach: error -5` (`CHARTTABLE_ERR_SURFACE`
 - Add a layer of the type `line` with the same `source` and `source-layer`. It draws the outline of the square.
 - Answer with `CHARTTABLE_RESOURCE_EMPTY`, and with `NULL` and `0` for the bytes. The map now has no tile with data, and the picture is not blue. charttable reads the `background` layer only together with a vector tile ([Frames and the camera](concepts/frames.md#one-picture)).
 
-> [!WARNING]
-> A map at zoom 0, or a source with `maxzoom` 0, can lose its fills and lines. charttable places the tile 0/0/0 one world too far to the west in some views. Use the zoom 1 or higher, and a source with more levels.
-
 ## The next steps
 
 - Draw real data: [Use the C API in a C program](guides/c-program.md) draws a PMTiles archive with your style.

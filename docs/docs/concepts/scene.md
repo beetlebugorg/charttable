@@ -70,8 +70,7 @@ A scene covers more than the view: 1.25 times its width and its height, with the
 
 The build zoom is the zoom of the camera, rounded to a quarter of a level. The build evaluates the expressions with `zoom`, the layer ranges `minzoom` and `maxzoom`, and the places of the symbols at the build zoom.
 
-> [!WARNING]
-> The build zoom is never higher than the largest maxzoom of the sources of the map. When the deepest source ends at zoom 14, a layer with `minzoom` 15 never draws.
+The build zoom has no limit from the sources. Past the deepest tile of a source, the build uses the deepest tiles, and a layer with a `minzoom` there draws.
 
 ## When the map makes a new scene
 
@@ -82,7 +81,7 @@ The build zoom is the zoom of the camera, rounded to a quarter of a level. The b
 | The build zoom changes | Yes, when the movement ends. During the movement, after one full zoom level. |
 | The first scene is there, and more tiles of the view arrive | Yes, when all tiles of the view have an answer (see below). |
 | The style, a layout property, a filter, or the visibility of a layer changes | Yes |
-| The color or the opacity of a full fill or line layer changes | No. The map writes only the colors again, and a later scene can have the old color ([Styles](styles.md#change-a-style-that-is-on-the-screen)). |
+| The color or the opacity of a full fill or line layer changes | No. The map writes only the colors again ([Styles](styles.md#change-a-style-that-is-on-the-screen)). |
 | A sprite, an image, or glyphs are added | Yes |
 | The size scale changes | Yes |
 

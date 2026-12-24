@@ -508,6 +508,9 @@ pub const Map = struct {
         self.waitForBuild();
         const style = if (self.style) |*s| s else return error.NoStyle;
         try style.setProperty(layer_id, name, json_value);
+        // The buckets of the tiles and the compiled expressions have the old
+        // value. The next build makes them again, also after a refill.
+        self.style_generation += 1;
         const idx = self.layerIndex(layer_id) orelse {
             self.dirty = true;
             return false;
@@ -517,15 +520,12 @@ pub const Map = struct {
             return false;
         };
         const a = self.arenas[self.live].allocator();
-        if (map.refillLayerPaint(a, style, b, self.cam.zoom, idx)) {
+        if (map.refillLayerPaint(a, style, b, self.cam.zoom, idx, name)) {
             self.paint_generation += 1;
             self.paint_refills += 1;
             return true;
         }
-        // A paint change a refill cannot serve rebuilds -- and the cached
-        // per-tile buckets hold that layer's evaluated paint, so they are
-        // stale too. Invalidating them is what style_generation is for.
-        self.style_generation += 1;
+        // A paint change that a refill cannot serve builds the scene again.
         self.dirty = true;
         return false;
     }
@@ -537,6 +537,7 @@ pub const Map = struct {
         name: []const u8,
         json_value: std.json.Value,
     ) !void {
+        self.waitForBuild();
         const style = if (self.style) |*s| s else return error.NoStyle;
         try style.setProperty(layer_id, name, json_value);
         self.style_generation += 1;
@@ -966,8 +967,7 @@ pub const Map = struct {
         return false;
     }
 
-    /// The zoom a scene is built for: QUANTIZED, and clamped to the deepest
-    /// zoom any bound source serves.
+    /// The zoom a scene is built for: QUANTIZED.
     ///
     /// While the camera eases OUTWARD this is the target, not where the camera
     /// is now. A build takes longer than a quantum of a real gesture and only
@@ -988,19 +988,15 @@ pub const Map = struct {
     /// the quantum changes, and that is exactly when the cached geometry
     /// really has gone stale. 1/4 of a zoom holds dash periods and line
     /// widths within 2^(1/8) = 9% of true.
-    /// A zoom quantized to the build quantum and capped by the deepest source.
     ///
-    /// Capped by the DEEPEST source, not the shallowest. Each source already
-    /// picks its own tile level inside its own band (see visibleTilesAt), so a
-    /// style whose overlay stops at z8 must not pin the whole map to z8 --
-    /// which is what taking the minimum did, and what a real MapLibre style
-    /// with a low-zoom overlay source hits immediately.
+    /// The zoom has no limit from the sources. Each source picks its tiles
+    /// inside its own band (see visibleTilesAt), and past that band the
+    /// layout uses the deepest tiles at the zoom of the view. A layer with a
+    /// `minzoom` past the deepest tile draws, and so does an expression that
+    /// changes there, such as the pattern of an enlarged chart.
     fn quantizedZoom(self: *const Map, zoom: f64) f64 {
-        var maxz: f64 = 0;
-        for (self.cache.sources.items) |s| maxz = @max(maxz, @as(f64, @floatFromInt(s.maxzoom)));
-        if (self.cache.sources.items.len == 0) maxz = 24;
         const q = self.opts.zoom_quantum;
-        return @min(@round(zoom / q) * q, maxz);
+        return @min(@round(zoom / q) * q, 24);
     }
 
     pub fn buildZoom(self: *const Map) f64 {
@@ -1445,7 +1441,9 @@ pub const Map = struct {
             const n: i64 = @as(i64, 1) << @intCast(tz);
             const nf: f64 = @floatFromInt(n);
             const x0: i64 = @intFromFloat(@floor((cx - hw) * nf));
-            const x1: i64 = @intFromFloat(@floor((cx + hw) * nf));
+            // A view wider than the world asks for each column one time. The
+            // copies of a tile are the work of the layout (worldCopies).
+            const x1: i64 = @min(x0 + n - 1, @as(i64, @intFromFloat(@floor((cx + hw) * nf))));
             var y0: i64 = @max(0, @as(i64, @intFromFloat(@floor((cy - hh) * nf))));
             var y1: i64 = @min(n - 1, @as(i64, @intFromFloat(@floor((cy + hh) * nf))));
 
@@ -1781,16 +1779,12 @@ pub const Map = struct {
                     const rect = key.tileId().worldRect();
                     const span = rect.x1 - rect.x0;
                     // The nearest world copy: see the note in map.zig. A
-                    // wide enough view shows the same tile on both sides of
-                    // the world, and it is then listed and placed twice.
+                    // wide enough view shows the same tile more than one
+                    // time, and it is then listed and placed for each.
                     const dx = cameras.placeTileX(rect.x0, span, origin.x);
-                    const second = cameras.wrappedCopy(dx, span, half_w);
-                    try vector_tiles.append(a, .{
-                        .id = key.tileId(),
-                        .tile = tile,
-                        .source = self.sourceName(key.source),
-                    });
-                    if (second) |copy_dx| {
+                    const copies = cameras.worldCopies(dx, span, half_w);
+                    var listed = copies;
+                    while (listed.next()) |copy_dx| {
                         try vector_tiles.append(a, .{
                             .id = key.tileId(),
                             .tile = tile,
@@ -1807,16 +1801,11 @@ pub const Map = struct {
                     }
                     const bucket = (try self.bucketFor(style, key, zoom)) orelse continue;
                     const dy: f32 = @floatCast(rect.y0 - origin.y);
-                    try parts.append(self.gpa, .{
-                        .built = bucket.built,
-                        .dx = @floatCast(dx),
-                        .dy = dy,
-                    });
                     tile_parts += 1;
-                    // The same bucket, placed a world over. The second copy
-                    // costs a rebase at concatenation rather than a
-                    // tessellation.
-                    if (second) |copy_dx| {
+                    // The same bucket for each copy. One more copy costs a
+                    // rebase at concatenation and no tessellation.
+                    var placed = copies;
+                    while (placed.next()) |copy_dx| {
                         try parts.append(self.gpa, .{
                             .built = bucket.built,
                             .dx = @floatCast(dx + copy_dx),
@@ -1836,11 +1825,11 @@ pub const Map = struct {
                         // in from invisible over the outgoing ones.
                         .fade = if (self.build_fade_sources & (@as(u8, 1) << key.source) != 0) .in else .none,
                     };
-                    try rasters.append(a, rt);
                     const rect = key.tileId().worldRect();
                     const span = rect.x1 - rect.x0;
                     const dx = cameras.placeTileX(rect.x0, span, origin.x);
-                    if (cameras.wrappedCopy(dx, span, half_w)) |copy_dx| {
+                    var copies = cameras.worldCopies(dx, span, half_w);
+                    while (copies.next()) |copy_dx| {
                         var copy = rt;
                         copy.wrap = copy_dx;
                         try rasters.append(a, copy);
@@ -2173,12 +2162,15 @@ test "Map: a zoom inside the band holds the scene; a big one rebuilds" {
     try testing.expect(m.needsRebuild());
     try settle(&m);
     try testing.expect(m.rebuilds > rebuilds);
-    // The build clamps to the source's deepest zoom, so an overscaled view
-    // keeps asking for the tiles that exist.
+    // Past the deepest tile the layout follows the view, and the map keeps
+    // asking for the tiles that exist.
     m.cam.zoom = 18;
     m.cam.setTarget();
     try settle(&m);
-    try testing.expectEqual(@as(f64, 14), m.buildTargetZoom());
+    try testing.expectEqual(@as(f64, 18), m.buildTargetZoom());
+    try testing.expect(m.resident.items.len > 0);
+    for (m.resident.items) |k|
+        try testing.expectEqual(@as(u8, 14), @as(caches.Key, @bitCast(k)).tileId().z);
 }
 
 test "Map: a zoom-curve line width re-brackets on an integer crossing; a flat one does not" {
@@ -2520,7 +2512,7 @@ test "Map: a zoom-only color refills stream B without re-laying-out" {
 
     // Zoom a little, still well inside the coverage box and inside
     // ZOOM_REBUILD. The color must move; nothing else may.
-    m.cam.zoom = 14.5;
+    m.cam.zoom = 14.1;
     m.cam.setTarget();
     const tick = try m.update();
     try testing.expect(tick.paint_refilled);

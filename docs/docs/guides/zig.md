@@ -133,16 +133,15 @@ fill-areas: polygon of areas
 
 ## Build for Linux and Android
 
-The package does not contain the Vulkan headers of the repository. So a build for the Vulkan backend stops with this error:
+The backend for Linux and Android is Vulkan. The package has the Vulkan headers. The library does not name the Vulkan loader, so link it in `build.zig`:
 
-```text
-error: 'vulkan/vulkan.h' not found
+```zig
+exe.root_module.linkSystemLibrary("vulkan", .{});
 ```
 
-Two other ways avoid this fault. No program of either one ran on Linux or Android:
+A static library with the package compiled for `aarch64-linux-gnu` on a machine with no Vulkan headers. No program of this page ran on Android.
 
-- Use a checkout in place of the fetched package. In `build.zig.zon`, give `.charttable = .{ .path = "../charttable" }`. In `build.zig`, link the Vulkan loader, because the library does not name it: `exe.root_module.linkSystemLibrary("vulkan", .{});` A cross build for `x86_64-linux-gnu` with a checkout found the headers. The link with the loader is not tested.
-- Use the OpenGL ES backend, which needs no headers. Its cross build for `x86_64-linux-gnu` compiled. Give the option to the package:
+For the OpenGL ES backend, give the option to the package:
 
 ```zig
 const charttable = b.dependency("charttable", .{
@@ -151,8 +150,6 @@ const charttable = b.dependency("charttable", .{
     .gpu = .gles,
 });
 ```
-
-Metal and D3D12 do not have this fault.
 
 ## Give tiles from Zig
 

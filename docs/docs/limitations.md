@@ -57,20 +57,13 @@ These issues are open. The text describes the main branch on 2026-12-22.
 | [#18](https://github.com/beetlebugorg/charttable/issues/18) | On Windows, the tests with `-Dgpu=vk` do not link, because the build looks for `vulkan` and not for `vulkan-1`. | Use the default backend, D3D12. |
 | [#19](https://github.com/beetlebugorg/charttable/issues/19) | On Windows, `zig build lib shared` writes the static library and the import library of the DLL to the same file, `charttable.lib`. | Build the two with different install prefixes, as the release does. |
 
-### Faults with no issue
+### More faults
 
-A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed each of these faults. For the last row, only the code shows it.
+A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed this fault.
 
 | Fault | Workaround |
 |---|---|
-| Fills and lines of the tile 0/0/0 can draw one world too far to the west. A new map has its camera at the position 0, 0 and the zoom 0, so it shows this fault ([Getting started](getting-started.md#change-the-map)). | Use the zoom 1 or higher, and a source with more levels. |
-| After `charttable_set_paint_property` gives 1, a later build can draw the old color again ([Styles](concepts/styles.md#change-a-style-that-is-on-the-screen)). | Use `charttable_set_layout_property`. |
-| `charttable_set_paint_property` gives 1 for `line-width` and `line-dasharray` on a line layer with one color, and the new value does not show. | Use `charttable_set_layout_property`. |
-| The missing-image callback gets no name while the map has no sprite and no image ([Give tiles, sprites, and glyphs](guides/resources.md)). | Add one image first. |
-| A layer with a `minzoom` above the largest `maxzoom` of the sources never draws ([The map and the scene](concepts/scene.md#the-area-and-the-zoom-of-a-scene)). | Give the layer a lower `minzoom`. |
-| A feature does not draw when its `fill-color` or `line-color` fails or is null. The default color is not used ([Styles](concepts/styles.md#values-and-expressions)). | Give a second color, such as `["to-color", ["get", "color"], "#808080"]`. For a null value, `coalesce` also works. |
 | A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
-| The Zig package does not have the Vulkan headers, so a build with the Vulkan backend stops ([Use charttable in a Zig program](guides/zig.md#build-for-linux-and-android)). | Use a checkout, or the OpenGL ES backend. |
 
 ## Platforms
 

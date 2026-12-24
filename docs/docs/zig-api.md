@@ -96,7 +96,7 @@ A host that draws does these steps for each frame:
 
 - `Map` has no lock. Call `init`, `update`, and each other function on one thread, or under one lock of the host.
 - `Map.update` can start a build on another thread. The build reads the style, the sources, the tiles, the sprite, and the glyph atlas. `Map.waitForBuild` waits for the build and puts its scene in use. Call it before you change the sprite, the glyph atlas, or a field of a provider.
-- The functions of `Map` that change the style, the sources, or the assets call `waitForBuild` first, with one exception: `setLayoutProperty`. Call `waitForBuild` before it.
+- The functions of `Map` that change the style, the sources, or the assets call `waitForBuild` first.
 - `Provider.drain` and `Provider.respond` work on any thread.
 - A `Source.fetch` function runs on a worker thread of the map.
 - The thread that owns the surface makes the `Gpu`, uploads, and draws.
@@ -119,7 +119,7 @@ A host that draws does these steps for each frame:
 | `waitForBuild` | Waits for the build and puts its scene in use. |
 | `buildingScene` | Is true while there is no full scene. It ignores the tiles that load. |
 | `needsRebuild` | Is true when the view left the area or the zoom of the scene. |
-| `buildZoom` | Gives the zoom of the next build: the camera zoom in steps of `Options.zoom_quantum`, at most the largest `maxzoom` of the sources. |
+| `buildZoom` | Gives the zoom of the next build: the camera zoom in steps of `Options.zoom_quantum`. |
 | `buildTargetZoom` | Is the old name of `buildZoom`. |
 | `frameStale` | Is true when the camera or the scene is different from the last `markDrawn`. It ignores the work that waits. |
 | `drawnView`, `markDrawnAs` | Are `markDrawn` in two steps, for a host that presents without its lock: get the view before the frame, and give it back after the frame. |

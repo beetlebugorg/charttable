@@ -26,5 +26,5 @@
             .lazy = true,
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "build", "src", "shaders", "include", "LICENSE", "THIRD-PARTY-NOTICES.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "build", "src", "shaders", "include", "vendor/vulkan", "LICENSE", "THIRD-PARTY-NOTICES.md" },
 }

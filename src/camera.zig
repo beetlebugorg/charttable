@@ -31,29 +31,47 @@ pub fn wrapDx(a: f64, b: f64) f64 {
 /// CENTRE. Measured at the left edge, a tile one span wide counts as near
 /// when only its far corner is near, and the rest of it draws a world away
 /// from the view.
+///
+/// A centre exactly half a world away is as near on both sides. It goes to
+/// the east side, so that a tile placed against its own corner starts there,
+/// also the tile 0/0/0.
 pub fn placeTileX(x0: f64, span: f64, origin_x: f64) f64 {
-    return wrapDx(x0 + span * 0.5, origin_x) - span * 0.5;
+    const d = x0 + span * 0.5 - origin_x;
+    return d - @ceil(d - 0.5) - span * 0.5;
 }
 
-/// The second world copy of a tile the view can see, as the offset to add to
-/// its placement (-1 or +1), or null when one copy covers the view.
+/// The world copies of a tile that the view can see, as whole offsets to add
+/// to its placement. The placement itself is the offset 0, and it counts
+/// also when the view does not reach it.
 ///
 /// `dx` is the placement placeTileX returned and `span` the tile's width,
 /// both in world units in a frame centred on the view. `half_w` is the view's
 /// half width there. A tile recurs every 1.0 world units, so a view wider
-/// than the gap between two copies shows the same tile on both sides and has
-/// to draw it on both. That starts around z1, where a tile is a large
-/// fraction of the world. One placement per tile leaves a wedge of empty
-/// ocean at one edge.
-///
-/// At most one copy qualifies, because a tile is at most one world wide and
-/// its copies are at least that far apart.
-pub fn wrappedCopy(dx: f64, span: f64, half_w: f64) ?f64 {
-    for ([2]f64{ -1, 1 }) |k| {
-        if (dx + k < half_w and dx + k + span > -half_w) return k;
-    }
-    return null;
+/// than the gap between two copies shows the same tile more than one time.
+/// That starts around z1, where a tile is a large fraction of the world. At
+/// z0 a wide window sees the whole world three times and more.
+pub fn worldCopies(dx: f64, span: f64, half_w: f64) Copies {
+    const lo = @floor(-half_w - span - dx) + 1;
+    const hi = @ceil(half_w - dx) - 1;
+    return .{
+        .next_k = @intFromFloat(std.math.clamp(lo, -MAX_COPIES, 0)),
+        .last = @intFromFloat(std.math.clamp(hi, 0, MAX_COPIES)),
+    };
 }
+
+/// More copies than a window of 16,000 points can show at z0.
+const MAX_COPIES = 32;
+
+pub const Copies = struct {
+    next_k: i32,
+    last: i32,
+
+    pub fn next(self: *Copies) ?f64 {
+        if (self.next_k > self.last) return null;
+        defer self.next_k += 1;
+        return @floatFromInt(self.next_k);
+    }
+};
 
 /// lon/lat (degrees) -> normalized web-mercator [0,1], y down.
 pub fn lonLatToWorld(lon: f64, lat: f64) Vec2 {
@@ -423,17 +441,31 @@ test "placeTileX puts a whole tile on its nearest copy" {
     }
 }
 
-test "wrappedCopy asks for the second copy only when the view can see it" {
-    const std_testing = std.testing;
-    // z1: two columns, half the world each, and a view of the whole world.
-    // The column placed to the west is visible in the east as well. Without
-    // a second placement that side is empty ocean.
-    try std_testing.expectEqual(@as(?f64, 1), wrappedCopy(-0.7361, 0.5, 0.5));
-    // The same tile under a view half that wide is off screen on both sides.
-    try std_testing.expect(wrappedCopy(-0.7361, 0.5, 0.25) == null);
-    // A tile under the camera needs no second copy. Its other copies are a
-    // world away, and no view is that wide.
-    try std_testing.expect(wrappedCopy(-0.1, 0.25, 0.5) == null);
+test "placeTileX starts a tile at its own corner" {
+    try std.testing.expectEqual(@as(f64, 0), placeTileX(0, 1, 0));
+    try std.testing.expectEqual(@as(f64, 0), placeTileX(0.5, 0.5, 0.5));
+}
+
+test "worldCopies gives each copy that the view can see" {
+    const Case = struct { dx: f64, span: f64, half_w: f64, want: []const f64 };
+    for ([_]Case{
+        // z1: two columns, half the world each, and a view of the whole
+        // world. The column placed to the west is visible in the east too.
+        .{ .dx = -0.7361, .span = 0.5, .half_w = 0.5, .want = &.{ 0, 1 } },
+        // The same tile under a view half that wide is off the screen.
+        .{ .dx = -0.7361, .span = 0.5, .half_w = 0.25, .want = &.{0} },
+        // The other copies of a tile under the camera are a world away.
+        .{ .dx = -0.1, .span = 0.25, .half_w = 0.5, .want = &.{0} },
+        // z0 in a window three worlds wide.
+        .{ .dx = -0.5, .span = 1, .half_w = 1.5, .want = &.{ -1, 0, 1 } },
+        .{ .dx = -0.4, .span = 1, .half_w = 1.5, .want = &.{ -2, -1, 0, 1 } },
+        // A tile of z1 there: each column has three copies.
+        .{ .dx = 0, .span = 0.5, .half_w = 1.5, .want = &.{ -1, 0, 1 } },
+    }) |c| {
+        var it = worldCopies(c.dx, c.span, c.half_w);
+        for (c.want) |k| try std.testing.expectEqual(@as(?f64, k), it.next());
+        try std.testing.expectEqual(@as(?f64, null), it.next());
+    }
 }
 
 // mvpOrigin wraps its x delta. Without that, a camera that crossed the

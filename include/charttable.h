@@ -191,11 +191,8 @@ int charttable_add_source_pmtiles(charttable *, const char *name,
 /* Set one paint property from a JSON fragment ("#ff0000", 0.5, or a whole
  * expression). A color or opacity the layer applies uniformly refills the
  * paint stream and never re-lays-out: returns 1 when it was served that way,
- * 0 when it needed a rebuild, negative on error. On a fill or line layer with
- * a uniform color it returns 1 for each other property too, and builds no new
- * geometry. After a 1, a later build can draw the old value again.
- * charttable_set_layout_property accepts a paint property too, and always
- * rebuilds with the new value. */
+ * 0 when it needed a rebuild, negative on error. Each other property needs a
+ * rebuild, and so does an opaque fill that is not opaque any more. */
 int charttable_set_paint_property(charttable *, const char *layer,
                                   const char *name, const char *json_value,
                                   size_t len);

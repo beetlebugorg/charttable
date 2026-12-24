@@ -75,13 +75,7 @@ command charttable_set_paint_property {
 
         When `fill-color` and `fill-opacity`, or `line-color` and `line-opacity`, have one value for the whole layer, a change of them needs no new geometry, and the call gives 1. When one of them comes from the features, and on a symbol, raster, or background layer, the scene builds again, and the call gives 0. The two results are both a success.
 
-        > [!WARNING]
-        > The result 1 has two faults:
-        >
-        > - The new color is only in the scene on the screen. A later build, such as after a pan or a new tile, can draw the old color again.
-        > - On a fill or line layer with one color, the call gives 1 for each other property too, such as `line-width` and `line-dasharray`, and the new value does not show.
-        >
-        > `charttable_set_layout_property` has neither fault. It accepts the paint properties too, and always builds the scene again.
+        The result 1 says that the next frame has the new value. The next build of the scene makes the triangles of the fill and line layers again, because they have the old value. For a new `fill-opacity` below 1 on an opaque fill, the scene builds again, and the call gives 0.
 
         The call waits for a build in progress. The old value stays in memory until the next `charttable_set_style_json`, so the memory grows when a host sets a property many times.
     }
@@ -108,7 +102,7 @@ command charttable_set_paint_property {
         name: []const u8,
         json_value: std.json.Value,
     ) !bool}
-        description {The value is a parsed `std.json.Value`, and the map keeps no pointer to it. The result is true when only the paint changed. The two faults of the tab C are in this function too, and `setLayoutProperty` has neither. The errors are `error.NoStyle`, `error.UnknownLayer`, `error.UnknownProperty`, `error.BadValue`, and `error.OutOfMemory`.}
+        description {The value is a parsed `std.json.Value`, and the map keeps no pointer to it. The result is true when only the paint changed. The errors are `error.NoStyle`, `error.UnknownLayer`, `error.UnknownProperty`, `error.BadValue`, and `error.OutOfMemory`.}
         code {
             _ = try map.setPaintProperty("water", "fill-color", .{ .string = "#ff0000" });
         }
@@ -122,9 +116,9 @@ command charttable_set_layout_property {
                                    size_t len);}
     summary {Sets one layout property of a layer from a JSON value.}
     description {
-        The value has the same form as in a style. The scene always builds again.
+        The value has the same form as in a style. The scene always builds again. The call waits for a build in progress.
 
-        The call finds the property by its name and does not check that it is a layout property. So it also sets a paint property that changes the geometry, such as `line-width`, and a color that must stay after the next build.
+        The call finds the property by its name and does not check that it is a layout property. So it also sets a paint property that changes the geometry, such as `line-width`.
     }
     argument layer { summary {The `id` of the layer.} }
     argument name { summary {The name of the property, such as `icon-size`.} }
@@ -146,7 +140,7 @@ command charttable_set_layout_property {
         name: []const u8,
         json_value: std.json.Value,
     ) !void}
-        description {The errors are the errors of `setPaintProperty`. `setLayoutProperty` does not wait for a build in progress. Call `waitForBuild` before it.}
+        description {The errors are the errors of `setPaintProperty`.}
     }
 }
 

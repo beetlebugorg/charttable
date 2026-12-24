@@ -1697,6 +1697,226 @@ test "capi: an archive binds by name and the map loads through it" {
     try testing.expect(water > (512 * 512) / 20);
 }
 
+/// A map with one source `s`. Each tile has a polygon over its west half in
+/// the layer `a`, and a point in the layer `p`.
+const Picture = struct {
+    h: *anyopaque,
+    w: u32,
+    px: []u8,
+
+    var map_handle: ?*anyopaque = null;
+    var names: [4][16]u8 = undefined;
+    var n_names: usize = 0;
+
+    const tile = blk: {
+        const area = [_]u8{ (1 << 3) | 1, 0, 0, (3 << 3) | 2, 0x80, 0x20, 0, 0, 0x80, 0x40, 0xFF, 0x1F, 0, (1 << 3) | 7 };
+        const point = [_]u8{ (1 << 3) | 1, 0x80, 0x10, 0x80, 0x20 };
+        break :blk layer("a", 3, &area) ++ layer("p", 1, &point);
+    };
+
+    fn layer(comptime name: []const u8, comptime kind: u8, comptime geom: []const u8) []const u8 {
+        const feature = [_]u8{ 3 << 3 | 0, kind, 4 << 3 | 2, geom.len } ++ geom[0..geom.len].*;
+        const body = [_]u8{ 15 << 3 | 0, 2, 1 << 3 | 2, name.len } ++ name[0..name.len].* ++
+            [_]u8{ 2 << 3 | 2, feature.len } ++ feature ++ [_]u8{ 5 << 3 | 0, 0x80, 0x20 };
+        return &([_]u8{ 3 << 3 | 2, body.len } ++ body);
+    }
+
+    fn onResource(req_id: u64, _: [*:0]const u8, _: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+        charttable_resource_respond(map_handle, req_id, tile.ptr, tile.len, 0);
+    }
+
+    fn onMissing(name: [*:0]const u8, _: ?*anyopaque) callconv(.c) void {
+        const n = std.mem.span(name);
+        if (n_names < names.len) {
+            names[n_names] = @splat(0);
+            @memcpy(names[n_names][0..@min(n.len, 15)], n[0..@min(n.len, 15)]);
+        }
+        n_names += 1;
+    }
+
+    fn init(layers: []const u8, w: u32, height: u32, view: ?View) !Picture {
+        if (!gpu.renders) return error.SkipZigTest;
+        const a = testing.allocator;
+        const style = try std.fmt.allocPrint(a,
+            \\{{"version": 8, "sources": {{"s": {{"type": "vector", "tiles": ["x/{{z}}/{{x}}/{{y}}"], "maxzoom": 14}}}},
+            \\ "layers": [{{"id": "bg", "type": "background", "paint": {{"background-color": "#ffffff"}}}}, {s}]}}
+        , .{layers});
+        defer a.free(style);
+        const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+        errdefer charttable_close(h);
+        map_handle = h;
+        n_names = 0;
+        try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+        charttable_set_resource_provider(h, onResource, null);
+        charttable_set_missing_image_callback(h, onMissing, null);
+        try testing.expectEqual(OK, charttable_add_source_provided(h, "s"));
+        if (charttable_attach_surface(h, 0, null, w, height) != OK) return error.SkipZigTest;
+        try testing.expectEqual(OK, charttable_resize(h, w, height));
+        if (view) |v| charttable_set_view(h, &v);
+        return .{ .h = h, .w = w, .px = try a.alloc(u8, w * height * 4) };
+    }
+
+    fn deinit(self: *Picture) void {
+        testing.allocator.free(self.px);
+        charttable_close(self.h);
+    }
+
+    fn settle(self: *Picture) !void {
+        var spins: usize = 0;
+        while (spins < 2000 and (spins < 3 or charttable_idle(self.h) == 0)) : (spins += 1) {
+            _ = charttable_tick(self.h, 16);
+            @import("util/lock.zig").sleepMs(1);
+        }
+        try testing.expectEqual(@as(c_int, 1), charttable_idle(self.h));
+    }
+
+    fn draw(self: *Picture) !void {
+        try testing.expectEqual(OK, charttable_snapshot_rgba(self.h, self.px.ptr, self.px.len));
+    }
+
+    /// Each channel within 2 of `want`.
+    fn expectAt(self: *const Picture, x: usize, y: usize, want: [3]u8) !void {
+        const got = self.px[(y * self.w + x) * 4 ..][0..3];
+        for (got, want) |g, c| {
+            if (@max(g, c) - @min(g, c) > 2) {
+                std.debug.print("at {d},{d}: {any}, not {any}\n", .{ x, y, got, want });
+                return error.WrongColor;
+            }
+        }
+    }
+
+    fn set(self: *Picture, id: [*:0]const u8, name: [*:0]const u8, value: []const u8) c_int {
+        return charttable_set_paint_property(self.h, id, name, value.ptr, value.len);
+    }
+};
+
+const green = [3]u8{ 0, 255, 0 };
+const white = [3]u8{ 255, 255, 255 };
+const red = [3]u8{ 255, 0, 0 };
+
+test "capi: the tile 0/0/0 draws at its place" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": "#00ff00"}}
+    , 512, 512, null);
+    defer p.deinit();
+    try p.settle();
+    try p.draw();
+    try p.expectAt(100, 200, green);
+    try p.expectAt(400, 200, white);
+}
+
+test "capi: a wide window draws each copy of the world one time" {
+    for ([_]f64{ 0, 1 }) |zoom| {
+        var p = try Picture.init(
+            \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a",
+            \\ "paint": {"fill-color": "#00ff00", "fill-opacity": 0.5, "fill-antialias": false}}
+        , 1536, 256, .{ .lon = 0, .lat = 0, .zoom = zoom });
+        defer p.deinit();
+        try p.settle();
+        try p.draw();
+        // The middle of the window is the longitude 0, where a tile starts
+        // at the zoom 1, and the middle of the tile at the zoom 0.
+        const first: usize = if (zoom == 0) 0 else 256;
+        for (0..3) |i| {
+            if (zoom == 1 and i == 2) break;
+            try p.expectAt(first + i * 512 + 128, 60, .{ 128, 255, 128 });
+            try p.expectAt(first + i * 512 + 384, 60, white);
+        }
+    }
+}
+
+test "capi: a layer draws past the deepest tile of its source" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "minzoom": 16, "paint": {"fill-color": "#00ff00"}}
+    , 256, 256, .{ .lon = -180.0 + 360.0 / 16384.0 / 4.0, .lat = -0.005, .zoom = 17 });
+    defer p.deinit();
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 128, green);
+}
+
+test "capi: a feature with no color has the default color" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": ["to-color", ["get", "color"]]}},
+        \\{"id": "l", "type": "line", "source": "s", "source-layer": "a", "paint": {"line-color": ["get", "color"], "line-width": 20}}
+    , 512, 512, null);
+    defer p.deinit();
+    try p.settle();
+    try p.draw();
+    try p.expectAt(100, 200, .{ 0, 0, 0 });
+    // The line reaches 10 points over the edge of the area.
+    try p.expectAt(262, 200, .{ 0, 0, 0 });
+    try p.expectAt(400, 200, white);
+}
+
+test "capi: a new paint value stays, and 1 says that it is on the screen" {
+    const layers =
+        \\{"id": "under", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": "#ff0000"}},
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": "#00ff00"}},
+        \\{"id": "l", "type": "line", "source": "s", "source-layer": "a", "paint": {"line-color": "#0000ff", "line-width": 2}}
+    ;
+    var p = try Picture.init(layers, 512, 512, .{ .lon = -90, .lat = 66.51326, .zoom = 1 });
+    defer p.deinit();
+    try p.settle();
+    try p.draw();
+    try p.expectAt(100, 200, green);
+
+    // The color is on the screen at once, and also after the next build.
+    try testing.expectEqual(@as(c_int, 1), p.set("f", "fill-color", "\"#ff0000\""));
+    try p.draw();
+    try p.expectAt(100, 200, red);
+    charttable_pan(p.h, 700, 0);
+    try p.settle();
+    charttable_pan(p.h, -700, 0);
+    try p.settle();
+    try p.draw();
+    try p.expectAt(100, 200, red);
+
+    // Not a color: the scene builds again, and 0 says so.
+    try testing.expectEqual(@as(c_int, 0), p.set("l", "line-width", "40"));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(270, 200, .{ 0, 0, 255 });
+    try testing.expectEqual(@as(c_int, 0), p.set("l", "line-dasharray", "[1, 1]"));
+    try p.settle();
+
+    // A fill that is not opaque any more shows the fill below it.
+    try testing.expectEqual(@as(c_int, 1), p.set("f", "fill-color", "\"#00ff00\""));
+    try testing.expectEqual(@as(c_int, 0), p.set("f", "fill-opacity", "0.5"));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(100, 200, .{ 128, 128, 0 });
+}
+
+test "capi: the missing-image callback gets the names in a map with no image" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-pattern": "dots"}},
+        \\{"id": "p", "type": "symbol", "source": "s", "source-layer": "p", "layout": {"icon-image": "buoy"}}
+    , 512, 512, null);
+    defer p.deinit();
+    try p.settle();
+    try testing.expectEqual(@as(usize, 2), Picture.n_names);
+    var seen: [2]bool = .{ false, false };
+    for (Picture.names[0..2]) |*n| {
+        const name = std.mem.sliceTo(n, 0);
+        if (std.mem.eql(u8, name, "dots")) seen[0] = true;
+        if (std.mem.eql(u8, name, "buoy")) seen[1] = true;
+    }
+    try testing.expect(seen[0] and seen[1]);
+}
+
+test "capi: a layout property waits for the build" {
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+    try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
+    try testing.expectEqual(OK, charttable_tick(h, 16));
+    try testing.expect(handle(h).?.m.building);
+    const none = "\"none\"";
+    _ = charttable_set_layout_property(h, "bg", "visibility", none, none.len);
+    try testing.expect(!handle(h).?.m.building);
+}
+
 /// Records every ask without answering, so a test can answer them by hand.
 const TwoSourceProbe = struct {
     var ids: [32]u64 = @splat(0);

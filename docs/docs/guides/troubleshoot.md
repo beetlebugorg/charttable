@@ -40,8 +40,6 @@ To print one line for each update of a map that is not idle, set the environment
 | The same call with a correct value | The style has no layer with this id, or charttable skipped the layer. | Look for the layer in the diagnostics. |
 | The same call with a property such as `line-blur` | charttable does not have the property. | See [Style spec support](../style-support.md). |
 
-When `charttable_set_paint_property` gives 1 and the new value does not show, or the old color comes back after a pan, call [`charttable_set_layout_property`](https://beetlebug.org/charttable/reference/charttable_set_layout_property/) with the same arguments. [Styles](../concepts/styles.md#change-a-style-that-is-on-the-screen) has the reason.
-
 ## A layer does not draw
 
 | Diagnostic, or its start | Cause | Fix |
@@ -59,7 +57,7 @@ When there is no diagnostic, look for these causes:
 - **The filter compares two strings.** `["==", "class", "park"]` is always false. Write `["==", ["get", "class"], "park"]`.
 - **The source has no tiles.** The style names a source, but the host did not add it. Call `charttable_add_source_pmtiles` or `charttable_add_source_provided` with the exact name of the style.
 - **The name of the source layer is wrong.** `source-layer` must be the name of a layer in the tile.
-- **The zoom is outside the layer.** A layer does not draw below its `minzoom`, or at its `maxzoom` and above. It also never draws when its `minzoom` is above the largest `maxzoom` of the sources.
+- **The zoom is outside the layer.** A layer does not draw below its `minzoom`, or at its `maxzoom` and above.
 - **The geometry has another type.** A fill layer draws polygons only. A symbol layer with the placement `point` draws points only.
 
 ## The map is empty
@@ -73,7 +71,7 @@ When there is no diagnostic, look for these causes:
 
 ## Icons and text do not draw
 
-- **No icon.** The map has no image with this name. charttable does not open the `sprite` URL of the style. Load the sheet with `charttable_set_sprite`, or answer the missing-image callback with `charttable_add_image`. The callback gets each name one time, and no name while the map has no sprite and no image. Add one image first ([Give tiles, sprites, and glyphs](resources.md)).
+- **No icon.** The map has no image with this name. charttable does not open the `sprite` URL of the style. Load the sheet with `charttable_set_sprite`, or answer the missing-image callback with `charttable_add_image`. The callback gets each name one time ([Give tiles, sprites, and glyphs](resources.md)).
 - **No text.** The map has no glyphs. charttable does not open the `glyphs` URL. Load the ranges with `charttable_add_glyphs` or `charttable_set_glyph_sheet`.
 - **Gaps in a text.** The atlas does not have the glyph of a character. Load the range that has it.
 - **No text for a number.** `["get", "depth"]` with a number draws no text. Write `["to-string", ["get", "depth"]]`.

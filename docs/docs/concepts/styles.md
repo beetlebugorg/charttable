@@ -72,7 +72,7 @@ A property has a constant value or an expression. An expression can use the zoom
 | Feature | `["get", "color"]` | One time for each feature, at the build. |
 | Zoom and feature | An interpolation between two `get` values | For each feature at two zoom levels. For a fill or line color, the shader mixes the two values in each frame. |
 
-An expression that fails for a feature gives the default value of the property. `fill-color` and `line-color` are different: when one of them fails or is null, the feature does not draw.
+An expression that fails for a feature gives the default value of the property. For `fill-color` and `line-color` this is black, also when the value is null. Give a second color for such features, such as `["to-color", ["get", "color"], "#808080"]`.
 
 ## Change a style that is on the screen
 
@@ -94,11 +94,7 @@ int rc = charttable_set_paint_property(ct, "land", "fill-color", red, strlen(red
 
 `charttable_set_paint_property` gives 1 when the map wrote only the colors again, and 0 when it makes a new scene. It gives 1 for a fill or line layer whose color and opacity do not depend on the feature. The new color is then in the next frame.
 
-> [!WARNING]
-> After the result 1, the map keeps triangles with the old color. A later build, such as after a pan, can draw the old color again. Set a color that must stay with `charttable_set_layout_property`.
-
-> [!WARNING]
-> For such a line layer, `charttable_set_paint_property` also gives 1 for `line-width` and `line-dasharray`, and the lines on the screen keep their old shape. It is the same for `fill-pattern` on such a fill layer. Use `charttable_set_layout_property` for these properties. It accepts the names of paint properties, and it always makes a new scene.
+The result is 0 for each other property, such as `line-width`, `line-dasharray`, and `fill-pattern`, and for a color or an opacity that makes an opaque fill transparent.
 
 ## Replace the style
 

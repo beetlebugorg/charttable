@@ -125,6 +125,10 @@ pub const Built = struct {
     width_zoom: bool = false,
 };
 
+/// The default of `fill-color` and `line-color` in the style spec. It draws
+/// when the expression of a layer fails or gives null.
+const DEFAULT_COLOR: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
+
 const PaintKind = struct {
     /// The color is the same for every feature in the layer, so a refill
     /// can serve a change to it without re-running the feature loop.
@@ -169,7 +173,7 @@ fn evalPaintAt(
     const color_name: []const u8 = if (sl.kind == .fill) "fill-color" else "line-color";
     const opacity_name: []const u8 = if (sl.kind == .fill) "fill-opacity" else "line-opacity";
     const cv = evalProp(arena, resolveProp(sl, color_name) orelse return null, ctx, .null, errors);
-    var color = asColor(cv) orelse return null;
+    var color = asColor(cv) orelse DEFAULT_COLOR;
     const ov = evalProp(arena, resolveProp(sl, opacity_name) orelse return null, ctx, .{ .number = 1 }, errors);
     color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
     return color;
@@ -226,6 +230,8 @@ pub fn refillLayerPaint(
     built: *Built,
     zoom: f64,
     layer: u32,
+    /// The property that changed.
+    name: []const u8,
 ) bool {
     // The span says WHERE the layer's vertices are; whether a refill can
     // reproduce its color depends on the style as it is NOW. A host that
@@ -233,7 +239,23 @@ pub fn refillLayerPaint(
     // claiming refillable, and honoring it would paint every feature the
     // same wrong color.
     if (layer >= style.layers.len) return false;
-    if (!paintKindOf(&style.layers[layer]).refillable) return false;
+    const sl = &style.layers[layer];
+    if (!paintKindOf(sl).refillable) return false;
+    // A refill writes the color and the opacity. A width, a dash, or a
+    // pattern is geometry or another pipeline, and needs a build.
+    const color_name: []const u8 = if (sl.kind == .fill) "fill-color" else "line-color";
+    const opacity_name: []const u8 = if (sl.kind == .fill) "fill-opacity" else "line-opacity";
+    if (!std.mem.eql(u8, name, color_name) and !std.mem.eql(u8, name, opacity_name)) return false;
+    // A range of the opaque pass hides what is below it, so a color that
+    // is not opaque now needs a build too.
+    for (built.ranges) |r| {
+        if (r.paint_key != layer or r.flags & types.Range.FLAG_OPAQUE == 0) continue;
+        var ctx = eval_mod.Context{ .zoom = zoom };
+        var errors: usize = 0;
+        const c = evalPaintAt(arena, sl, &ctx, &errors) orelse return false;
+        if (c.rgba8()[3] != OPAQUE_ALPHA) return false;
+        break;
+    }
     return refillSpans(arena, style, built, zoom, .{ .layer = layer });
 }
 
@@ -265,7 +287,7 @@ fn refillSpans(
         const color_name: []const u8 = if (sl.kind == .fill) "fill-color" else "line-color";
         const opacity_name: []const u8 = if (sl.kind == .fill) "fill-opacity" else "line-opacity";
         const cv = evalProp(arena, resolveProp(sl, color_name) orelse continue, &ctx, .null, &errors);
-        var color = asColor(cv) orelse continue;
+        var color = asColor(cv) orelse DEFAULT_COLOR;
         const ov = evalProp(arena, resolveProp(sl, opacity_name) orelse continue, &ctx, .{ .number = 1 }, &errors);
         color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
         const rgba = color.rgba8();
@@ -812,7 +834,7 @@ pub fn buildSceneWithRasters(
                 continue;
             },
             .fill, .line => {},
-            .symbol => if (assets.sprite == null and assets.glyph_atlas == null) continue,
+            .symbol => {},
             .hillshade, .color_relief => {
                 try layoutDemLayer(arena, style, sl, layer_i, rasters, view, &ctx, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges, &out.eval_errors);
                 continue;
@@ -1030,7 +1052,7 @@ pub fn buildSceneWithRasters(
                         } else {
                             const fields = MvtFields{ .layer = tl, .feature = f };
                             const cv = runProp(arena, &progs.color, &fields, view.zoom, sl, "fill-color", &ctx, .null, &out.eval_errors);
-                            color = asColor(cv) orelse continue;
+                            color = asColor(cv) orelse DEFAULT_COLOR;
                             const ov = runProp(arena, &progs.opacity, &fields, view.zoom, sl, "fill-opacity", &ctx, .{ .number = 1 }, &out.eval_errors);
                             color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
                         }
@@ -1041,7 +1063,7 @@ pub fn buildSceneWithRasters(
                     .line => {
                         const fields = MvtFields{ .layer = tl, .feature = f };
                         const cv = runProp(arena, &progs.color, &fields, view.zoom, sl, "line-color", &ctx, .null, &out.eval_errors);
-                        color = asColor(cv) orelse continue;
+                        color = asColor(cv) orelse DEFAULT_COLOR;
                         const ov = runProp(arena, &progs.opacity, &fields, view.zoom, sl, "line-opacity", &ctx, .{ .number = 1 }, &out.eval_errors);
                         color.a *= @floatCast(std.math.clamp(asNum(ov, 1), 0, 1));
                         const wv = runProp(arena, &progs.width, &fields, view.zoom, sl, "line-width", &ctx, .{ .number = 1 }, &out.eval_errors);
@@ -1604,13 +1626,12 @@ fn patternFor(
     missing: *std.StringArrayHashMapUnmanaged(void),
     errors: *usize,
 ) u32 {
-    const sp = assets.sprite orelse return types.NO_PATTERN;
     const name = strProp(sl, "fill-pattern", arena, ctx, errors) orelse return types.NO_PATTERN;
     if (name.len == 0) return types.NO_PATTERN;
     if (ids.get(name)) |id| return id;
 
     const owned = arena.dupe(u8, name) catch return types.NO_PATTERN;
-    const cell = patternCell(arena, sp, name) orelse {
+    const cell = (if (assets.sprite) |sp| patternCell(arena, sp, name) else null) orelse {
         missing.put(arena, owned, {}) catch {};
         ids.put(arena, owned, types.NO_PATTERN) catch {};
         return types.NO_PATTERN;
@@ -1713,14 +1734,14 @@ fn layoutSymbolFeature(
         var common = symbol.Common{ .x = ax, .y = ay, .depth = sc.depth };
 
         // ---- icon
-        if (assets.sprite) |sp| icon: {
+        icon: {
             const nv = evalProp(arena, resolveProp(sl, "icon-image") orelse break :icon, ctx, .null, errors);
             const name = switch (nv) {
                 .string => |n| n,
                 else => break :icon,
             };
             if (name.len == 0) break :icon;
-            const icon = sp.lookup(name) orelse {
+            const icon = (if (assets.sprite) |sp| sp.lookup(name) else null) orelse {
                 try missing.put(arena, try arena.dupe(u8, name), {});
                 break :icon;
             };
