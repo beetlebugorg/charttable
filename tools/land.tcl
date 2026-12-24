@@ -621,6 +621,9 @@ proc land::one {ref o} {
     set rows {}
     set onMain {}
     set result moved
+    # The issues of the commits, before the push: after it they are on main, and
+    # the list would be empty. This one is for a land that fails in `prepare`.
+    set nums [issues [git merge-base $commit [git rev-parse origin/main]] $commit]
     for {set try 1} {$try <= $tries} {incr try} {
         if {[catch {prepare $wt $item} base opts]} {
             if {[dict get $opts -errorcode] ne "LAND"} {return -options $opts $base}
@@ -628,6 +631,7 @@ proc land::one {ref o} {
             set why $base
             break
         }
+        set nums [issues $base $commit]
         # Before the checks, as they need minutes.
         if {!$dry && [fake] eq "" && [set why [unsigned $base $commit]] ne ""} {set result unsigned; break}
         set files [split [exec git -C $wt diff --name-only $base HEAD] \n]
@@ -673,7 +677,6 @@ proc land::one {ref o} {
         break
     }
     set secs [expr {[clock seconds] - $start}]
-    set nums [issues [git merge-base $commit [git rev-parse origin/main]] $commit]
     switch $result {
         landed {
             set text "Landed in [string range $sha 0 9] ([expr {$secs / 60}] min)."
@@ -687,7 +690,7 @@ proc land::one {ref o} {
         }
         dry {
             set also [expr {[llength $onMain] ? " ([join $onMain {, }] fails on main too)" : ""}]
-            puts "land: $ref ($short) passed$also (-dry: no push, no comment)"
+            puts "land: $ref ($short) passed$also (-dry: no push, no comment, and the signatures were not checked)"
         }
         default {
             if {$result eq "failed"} {
