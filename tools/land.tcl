@@ -58,7 +58,7 @@
 #    state infra, and infra never counts as "fails on main too".
 # 5. Fetch main again. When main moved during the checks, go back to
 #    step 2 (at most -tries times). Then GitHub merges the branch into main
-#    and signs the merge, on a branch lander/N that goes away again. When
+#    and signs the merge, on a branch merge-of-the-lander/N that goes away again. When
 #    the merge has the tree that the checks saw, main moves to it with a
 #    fast-forward.
 # 6. For each issue that a commit names ("Closes #N", "Fixes #N",
@@ -404,7 +404,7 @@ proc land::unsigned {base commit} {
 proc land::merged {wt item base} {
     variable repo
     set commit [dict get $item commit]
-    set q lander/[clock milliseconds]-[pid]
+    set q merge-of-the-lander/[clock milliseconds]-[pid]
     exec gh api -X POST repos/$repo/git/refs -f ref=refs/heads/$q -f sha=$base --jq .object.sha
     try {
         set sha [exec gh api -X POST repos/$repo/merges -f base=$q -f head=$commit -f commit_message=[mergeWords $item] --jq .sha]
