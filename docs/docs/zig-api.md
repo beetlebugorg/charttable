@@ -114,6 +114,7 @@ A host that draws does these steps for each frame:
 | Function | What it does |
 |---|---|
 | `bindSource` | Binds a source name to a `charttable.cache.Source`: a function `fetch` of the host that gives the bytes of a tile. It gives the index of the source. `error.TooManySources` after 8 sources. |
+| `refreshSource` | Binds a name again to a source that has other tiles now, such as a library with one more chart. The map asks for each tile again, also for one that the source did not have. The picture stays until the new tiles are here. |
 | `setStagingGpu` | Makes the build thread copy the scene to buffers of a `Gpu`, so `uploadIfChanged` only swaps them. Give `null` before you free the `Gpu`. The C API does not use it. |
 | `buildInFlight` | Is true while a build runs or waits to be used. |
 | `waitForBuild` | Waits for the build and puts its scene in use. |
