@@ -56,9 +56,12 @@ pub const Fetch = union(enum) {
     empty,
     /// Not answerable yet — ask again. NEVER cacheable (the parking rule).
     not_ready,
-    /// The source has a tile but could not produce it. Cacheable: retrying a
-    /// corrupt tile every frame is a busy loop, not resilience.
+    /// The source could not get the tile this time. The cache asks again
+    /// after a wait that grows, and never in each frame.
     failed,
+    /// The source got the tile and cannot use it, and each new request gives
+    /// the same bytes. Cacheable.
+    unusable,
 };
 
 /// What a source's tiles decode INTO. A vector source yields a decoded
@@ -804,6 +807,7 @@ pub const Cache = struct {
         switch (got) {
             .empty => return .{ .key = k, .state = .empty },
             .failed => return .{ .key = k, .state = .failed, .lost = true },
+            .unusable => return .{ .key = k, .state = .failed },
             // `.loading` is how a parked request reaches `tick`, which drops
             // the slot rather than caching it.
             .not_ready => return .{ .key = k, .state = .loading },

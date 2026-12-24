@@ -33,9 +33,11 @@ pub const Status = enum {
     ok,
     /// The host genuinely has no tile there — cacheable, unlike a delay.
     empty,
-    /// The host tried and failed. Cacheable: retrying a broken tile every
-    /// frame is a busy loop, not resilience.
+    /// The host tried and failed. The cache asks again after a wait.
     failed,
+    /// The host got a tile that the map cannot use, such as one that is too
+    /// large. The cache does not ask again.
+    unusable,
 };
 
 pub const Provider = struct {
@@ -70,6 +72,7 @@ pub const Provider = struct {
         ready: []u8,
         empty,
         failed,
+        unusable,
     };
 
     pub fn init(gpa: Allocator) Provider {
@@ -134,6 +137,10 @@ pub const Provider = struct {
                 _ = self.entries.remove(key);
                 return .failed;
             },
+            .unusable => {
+                _ = self.entries.remove(key);
+                return .unusable;
+            },
             .ready => |bytes| {
                 defer {
                     self.gpa.free(bytes);
@@ -175,6 +182,7 @@ pub const Provider = struct {
         switch (status) {
             .empty => e.* = .empty,
             .failed => e.* = .failed,
+            .unusable => e.* = .unusable,
             .ok => {
                 const copy = self.gpa.dupe(u8, bytes) catch {
                     e.* = .failed;

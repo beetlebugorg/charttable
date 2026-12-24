@@ -107,7 +107,7 @@ idle: 1, hits: 1
 - **Any thread can answer**, at any time. A download thread can call the function when it has the bytes.
 - **Answer each request.** A request with no answer keeps `charttable_idle` at 0, and later scenes wait for it ([The map and the scene](../concepts/scene.md)).
 - **Give the bytes with no gzip.** Many tile servers and MBTiles files have gzip tiles, so unpack them first.
-- **One answer has at most 32 MiB.** A larger one is a failed tile.
+- **One answer has at most 32 MiB.** The map does not draw a larger one, and does not ask for it again.
 - A second answer for one request has no effect.
 
 After `FAILED` the map asks again while the view needs the tile: after 1 second, then after twice as long each time, up to 60 seconds. So a map that starts with no network fills when the network is back. The seconds are those that `charttable_tick` gets, so a host that stops its ticks gets no new request.

@@ -642,12 +642,13 @@ export fn charttable_resource_respond(
         1 => .empty,
         else => .failed,
     };
-    // Every network tile enters here. A body past the ceiling is treated as
-    // a failed fetch rather than decoded: the decoders downstream allocate in
-    // proportion to their input, so bounding the input is what bounds them.
+    // Every network tile enters here. A body past the ceiling is a tile that
+    // does not decode: the decoders downstream allocate in proportion to
+    // their input, so bounding the input is what bounds them. A new request
+    // would get the same bytes, so the map does not ask again.
     if (st == .ok and len > max_resource_bytes) {
         const slice: []const u8 = &.{};
-        respondTo(self, req_id, slice, .failed);
+        respondTo(self, req_id, slice, .unusable);
         return;
     }
     const slice: []const u8 = if (st == .ok and bytes != null) bytes.?[0..len] else &.{};
@@ -1360,6 +1361,47 @@ test "capi: a tile that the host could not get comes when the network is back" {
         @import("util/lock.zig").sleepMs(1);
     }
     try testing.expect(cache.residentBytes() > 0);
+}
+
+test "capi: the map asks one time for a tile that is too large" {
+    const Large = struct {
+        var map_handle: ?*anyopaque = null;
+        var seen: usize = 0;
+
+        fn onResource(req_id: u64, _: [*:0]const u8, _: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+            seen += 1;
+            const one: [1]u8 = .{0};
+            charttable_resource_respond(map_handle, req_id, &one, max_resource_bytes + 1, 0);
+        }
+    };
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"remote": {"type": "vector", "tiles": ["https://x/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "f", "type": "fill", "source": "remote", "source-layer": "areas"}]}
+    ;
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    Large.map_handle = h;
+    Large.seen = 0;
+    try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+    try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+    charttable_set_resource_provider(h, Large.onResource, null);
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "remote"));
+    var v = View{ .lon = -76.4767, .lat = 38.9763, .zoom = 14 };
+    charttable_set_view(h, &v);
+    var spins: usize = 0;
+    while (spins < 2000 and charttable_idle(h) == 0) : (spins += 1) {
+        _ = charttable_tick(h, 0);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expectEqual(@as(c_int, 1), charttable_idle(h));
+    const first = Large.seen;
+    try testing.expect(first > 0);
+    for (0..100) |_| {
+        _ = charttable_tick(h, 1000);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expectEqual(first, Large.seen);
 }
 
 test "capi: an image that comes during a build is in the map after it" {
