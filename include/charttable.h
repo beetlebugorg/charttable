@@ -178,6 +178,13 @@ typedef struct {
 int charttable_add_source_provided_opts(charttable *, const char *name,
                                         const charttable_provided_opts *);
 
+/* Take a source away, of any kind, with its tiles and its open requests. An
+ * answer that comes later is ignored. A chart holds 8 sources, and this gives
+ * the place back. Call it before you set the style of another publisher: two
+ * styles often use one name for two places, and the tiles of the first would
+ * show in the second. A name with no source is no error. */
+int charttable_remove_source(charttable *, const char *name);
+
 /* Answer one request. status 0 = bytes attached, 1 = no tile there, 2 = tried
  * and failed. Only status 0 reads `bytes`, which is copied before this
  * returns. Statuses 1 and 2 are remembered; a DELAY never is. An unknown or
