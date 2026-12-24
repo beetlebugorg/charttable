@@ -31,6 +31,8 @@ A test that has no data or no GPU is skipped. A skipped test is not a pass. Thes
 | `CHARTTABLE_TEST_GLYPHS_DIR` | A folder with `Noto Sans Regular/0-255.pbf` and `256-511.pbf`. |
 | `CHARTTABLE_TEST_WEBP` | A WebP image. |
 
+On Windows, `CHARTTABLE_D3D12_WARP=1` makes the D3D12 backend skip the hardware adapters and open the software rasterizer (WARP). The GPU tests then run as on a machine with no GPU driver.
+
 ## Rules
 
 - Do not edit a fixture. For newer fixtures, replace all of them and write the new commit into `VENDORED-COMMIT` and [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
