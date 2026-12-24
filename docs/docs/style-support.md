@@ -75,7 +75,7 @@ charttable reads `encoding`, `maxzoom`, and, for a raster, `tileSize`. It does n
 
 | Type | Support |
 |---|---|
-| `background` | Yes. One color for the frame, below all other layers. With two background layers, the last one gives the color. |
+| `background` | Yes. One color for the frame, below all other layers. With two background layers, the last one with a color gives it. A layer with a pattern draws at its place in the style. |
 | `fill` | Yes. Polygons only. |
 | `line` | Yes. Lines, and the outlines of polygons. |
 | `symbol` | Yes. Icons and text. |
@@ -96,7 +96,7 @@ The column "Feature" tells if the value can depend on the data of a feature. In 
 |---|---|---|
 | `background-color` | Yes | No |
 | `background-opacity` | No effect | No |
-| `background-pattern` | Skipped | |
+| `background-pattern` | Yes. The image repeats over the whole view, and the layer draws no color. If the sprite does not have the image, the layer draws nothing. | No |
 
 ### Fill
 

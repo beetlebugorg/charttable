@@ -156,7 +156,7 @@ command charttable_set_missing_image_callback {
                                            void *user);}
     summary {Sets the function that charttable calls for an image name that the sprite does not have.}
     description {
-        A host can make its images when the style asks for them. The names come from `icon-image` and `fill-pattern`. The function gets each name one time in the life of the handle. Answer with `charttable_add_image` in the function.
+        A host can make its images when the style asks for them. The names come from `icon-image`, `fill-pattern`, and `background-pattern`. The function gets each name one time in the life of the handle. Answer with `charttable_add_image` in the function.
 
         The function runs on the thread that calls `charttable_tick`, `charttable_render`, `charttable_render_gles`, or `charttable_snapshot_rgba`, and with no lock, so it can call this API. It must not call `charttable_close`.
         The function also gets the names in a map with no sprite and no image. The first `charttable_add_image` makes the atlas.
@@ -189,7 +189,7 @@ command charttable_add_image {
                          uint32_t w, uint32_t h, float pixel_ratio);}
     summary {Adds or replaces one image by name.}
     description {
-        The image is for `icon-image` and `fill-pattern` of the style. It goes into the atlas of the sprite, and works with no sprite too. The scene builds again.
+        The image is for `icon-image`, `fill-pattern`, and `background-pattern` of the style. It goes into the atlas of the sprite, and works with no sprite too. The scene builds again.
 
         The call never waits for a build in progress. It copies the image, and the image goes into the atlas at the first tick or frame after the build.
 

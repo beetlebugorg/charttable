@@ -33,7 +33,7 @@ The build is the expensive step. It evaluates the filter and the properties of e
 
 | Layer type | What the build makes |
 |---|---|
-| `background` | The clear color of the frame. Of two background layers, the later one gives the color. |
+| `background` | The clear color of the frame. Of two background layers with a color, the later one gives it. A layer with a pattern makes one triangle that is larger than the view. |
 | `fill` | Triangles from each polygon, with a color or a pattern. |
 | `line` | Triangles for the stroke, with its caps, joins, and dashes. |
 | `symbol` | One quad for each icon, and one for each glyph of a label. |

@@ -115,6 +115,7 @@ pub const background_props = [_]Prop{
     .{ .name = "background-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = false },
     // "Defaults to 1", range [0, 1].
     .{ .name = "background-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = false },
+    .{ .name = "background-pattern", .scope = .paint, .value_type = .string, .default = .null, .data_driven = false },
 };
 
 pub const fill_props = [_]Prop{
