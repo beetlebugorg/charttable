@@ -37,11 +37,13 @@
 #    than the limit, and only when no other run (real or dry) is live. A dry run waits while the lock prune.lock is held. It works in its own worktree charttable-dry-NAME,
 #    where NAME is the branch. A second dry run of the same branch waits
 #    for the lock GITDIR/charttable-land/dry-NAME.lock.
-# 2. Fetch main (and the branch land/NAME), and merge the branch into
-#    origin/main in the temp worktree charttable-land. A conflict stops the
-#    land. Each commit of the branch must have a valid signature on GitHub:
-#    so the branch must be pushed before it lands. No commit is written
-#    again, as that would take the signature of its author away.
+# 2. Fetch main (and the branch land/NAME), and check out the tip of the
+#    branch in the temp worktree charttable-land. The tip must be on the
+#    newest main, so that main fast-forwards to it: its author brings it onto
+#    main by a rebase or a signed merge of origin/main, and pushes the branch
+#    again. Each commit of the branch must have a valid signature on GitHub,
+#    so the branch must be pushed before it lands. The lander writes no
+#    commit, so each commit keeps the signature of its author.
 # 3. Find the areas of the changed files (the table areas below), and
 #    run the checks of each area, in the order of the table checks. fmt
 #    and repo run always. Each check runs under systemd-run with a
@@ -57,10 +59,10 @@
 #    runs again one time. A second infra fault fails the land with the
 #    state infra, and infra never counts as "fails on main too".
 # 5. Fetch main again. When main moved during the checks, go back to
-#    step 2 (at most -tries times). Then GitHub merges the branch into main
-#    and signs the merge, on a branch merge-of-the-lander/N that goes away again. When
-#    the merge has the tree that the checks saw, main moves to it with a
-#    fast-forward.
+#    step 2 (at most -tries times). Then fast-forward main to the tip. The
+#    lander makes no commit: each commit stays as its author signed it. When
+#    the tip is no longer on main, or its tree is not the one the checks saw,
+#    main does not move.
 # 6. For each issue that a commit names ("Closes #N", "Fixes #N",
 #    "Resolves #N", "Refs #N", "Part of #N"), comment "Landed in SHA"
 #    with the checks and their times. "Closes #N" closes the issue.
@@ -115,7 +117,7 @@ namespace eval land {
     # needs are not on the PATH skips, and the comment names it.
     variable checks {
         fmt     {{} {"$ZIG" fmt --check src/ build/ build.zig}}
-        repo    {{} {tclsh tools/check-repo.tcl}}
+        repo    {{} {tclsh tools/check-repo.tcl && tclsh tools/test/land.tcl}}
         test    {{} {"$ZIG" build install test}}
         gles    {{} {if [ "$(uname)" = Darwin ]; then "$ZIG" build lib -Dgpu=gles -Dcodec-source -Dtarget=x86_64-linux-gnu --prefix .land-gles && rm -rf .land-gles; else "$ZIG" build install test -Dgpu=gles; fi}}
         shared  {{} {"$ZIG" build shared}}
@@ -289,6 +291,15 @@ proc land::fakeFail {name} {
     return ""
 }
 
+# True when the lander runs its own tests against a false origin: a local
+# folder as the remote, with the fake checks. Then a land does its real push
+# and records its states, so a test sees the fast-forward. A fake run against
+# any other remote pushes nothing, so a stray CHARTTABLE_LAND_FAKE never
+# reaches the real origin, and no test needs GitHub.
+proc land::standIn {} {
+    expr {[fake] ne "" && ![catch {git remote get-url [remote]} url] && [file isdirectory $url]}
+}
+
 # Gives the infra fault that the log `log` shows, or "". These faults
 # come from the host, not from the code: the cache went away, a process
 # could not start, or the memory cap killed the check.
@@ -329,10 +340,23 @@ proc land::zig {} {
     return zig
 }
 
-# The wrapper of each check: a memory cap of 6 GB with no swap.
+# The wrapper of each check: a memory cap of 6 GB with no swap. The first call
+# tries systemd-run once. A host where it does not work (no user bus) runs the
+# checks with no cap, so the lander still works there.
 proc land::wrap {} {
-    if {[auto_execok systemd-run] eq ""} {return ""}
-    return "systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 --"
+    variable capped
+    set w "systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 --"
+    if {![info exists capped]} {
+        set capped 0
+        if {[auto_execok systemd-run] ne ""} {
+            if {[catch {exec {*}$w true 2>@1} err]} {
+                puts "land: systemd-run does not work here ([lindex [split $err \n] 0]): the checks have no memory cap"
+            } else {
+                set capped 1
+            }
+        }
+    }
+    return [expr {$capped ? $w : ""}]
 }
 
 # Gives the item of a ref: a dict with the ref, the branch land/NAME (or
@@ -349,33 +373,25 @@ proc land::resolve {ref} {
     dict create ref $ref branch $branch commit $commit
 }
 
-# Makes the worktree at origin/main with the item merged into it. This merge is
-# only for the checks, and main never gets it.
-# Gives the commit of main. A failure gives an error with the code LAND.
+# Makes the worktree at the tip of the branch, and requires the tip on the
+# newest main, so that main fast-forwards to it with no commit of the lander:
+# the checks see the tree that becomes main. Gives the commit of main. A
+# failure gives an error with the code LAND.
 proc land::prepare {wt item} {
     git fetch -q [remote] +refs/heads/main:refs/remotes/origin/main
     set main [git rev-parse origin/main]
     if {[file exists $wt]} {catch {git worktree remove --force $wt}; file delete -force $wt}
     git worktree prune
-    git worktree add -q --detach $wt $main
     set commit [dict get $item commit]
+    git worktree add -q --detach $wt $commit
     if {[git rev-list $main..$commit] eq ""} {
         return -code error -errorcode LAND "the branch has no commit that main does not have"
     }
-    if {[catch {exec -ignorestderr git -C $wt -c rerere.enabled=false -c commit.gpgsign=false -c core.hooksPath=/dev/null merge -q --no-ff -m [mergeWords $item] $commit >@ stderr}]} {
-        set left [exec git -C $wt diff --name-only --diff-filter=U]
-        catch {exec git -C $wt merge --abort}
-        return -code error -errorcode LAND "the branch does not merge with main: a conflict in [join [split $left \n] {, }]. Merge main into the branch, sign that merge, and push it"
+    if {[catch {git merge-base --is-ancestor $main $commit}]} {
+        return -code error -errorcode LAND "the branch is not on the newest main: put your own commits on top of it, by a rebase or a signed merge of origin/main into the branch, and push it again"
     }
     if {[fake] eq ""} {exec -ignorestderr git -C $wt submodule update -q --init --recursive}
     return $main
-}
-
-# The message of the merge of an item: its branch and its last subject.
-proc land::mergeWords {item} {
-    set commit [dict get $item commit]
-    set name [regsub {^land/} [expr {[dict get $item branch] eq "" ? [dict get $item ref] : [dict get $item branch]}] ""]
-    return "Merge $name: [git log -1 --format=%s $commit]"
 }
 
 # What is wrong with the signatures of base..commit, or "". GitHub checks each
@@ -398,27 +414,19 @@ proc land::unsigned {base commit} {
     return "a commit has no valid signature: [join $out {, }]. Its author signs it and pushes the branch again"
 }
 
-# Lets GitHub merge COMMIT into BASE, and gives the merge. GitHub signs it, so
-# the lander has no key. WT has the merge that the checks saw. An error says
-# what is wrong, and main does not change.
+# Checks that main (BASE) fast-forwards to the tip of the item, and gives the
+# tip to push. The tip is on the newest main, so main moves to it with no
+# commit of the lander, and each commit keeps its signature. WT has the tip
+# that the checks saw. An error says what is wrong, and main does not change.
 proc land::merged {wt item base} {
-    variable repo
     set commit [dict get $item commit]
-    set q merge-of-the-lander/[clock milliseconds]-[pid]
-    exec gh api -X POST repos/$repo/git/refs -f ref=refs/heads/$q -f sha=$base --jq .object.sha
-    try {
-        set sha [exec gh api -X POST repos/$repo/merges -f base=$q -f head=$commit -f commit_message=[mergeWords $item] --jq .sha]
-        if {![regexp {^[0-9a-f]{40}$} $sha]} {error "GitHub made no merge"}
-        git fetch -q [remote] $sha
-        # Only a merge of these two, in this order: the first parents are the
-        # list of the lands.
-        if {[git log -1 --format=%P $sha] ne "$base $commit"} {error "the merge of GitHub has other parents"}
-        if {[exec gh api repos/$repo/commits/$sha --jq .commit.verification.verified] ne "true"} {error "the merge of GitHub has no valid signature"}
-        if {[git rev-parse $sha^{tree}] ne [exec git -C $wt rev-parse HEAD^{tree}]} {error "the merge of GitHub has another tree than the checks saw"}
-        return $sha
-    } finally {
-        catch {exec gh api -X DELETE repos/$repo/git/refs/heads/$q}
+    if {[catch {git merge-base --is-ancestor $base $commit}]} {
+        return -code error -errorcode LAND "`[dict get $item ref]` is not on the newest main: put your own commits on top of it, by a rebase or a signed merge of origin/main into the branch, and push it again"
     }
+    if {[git rev-parse $commit^{tree}] ne [exec git -C $wt rev-parse HEAD^{tree}]} {
+        return -code error -errorcode LAND "`[dict get $item ref]` does not fast-forward to the tree the checks saw: put your own commits on the newest main, and push the branch again"
+    }
+    return $commit
 }
 
 # Runs the checks in the worktree, one line for each. Gives a list of
@@ -658,12 +666,14 @@ proc land::one {ref o} {
             continue
         }
         set sha [exec git -C $wt rev-parse HEAD]
-        if {[fake] eq "" && [catch {merged $wt $item $base} sha]} {
-            set why "no merge: $sha"
+        # merged asks GitHub nothing now, so it runs on every land, the fake
+        # test too: it is the step that decides the commit main moves to.
+        if {[catch {merged $wt $item $base} sha]} {
+            set why $sha
             set result unmerged
             break
         }
-        if {[fake] ne ""} {
+        if {[fake] ne "" && ![standIn]} {
             puts "land: fake: no push"
         } elseif {[catch {exec -ignorestderr git -C $wt push -q [remote] $sha:refs/heads/main} err]} {
             puts "land: the push failed: $err"
@@ -683,7 +693,7 @@ proc land::one {ref o} {
             if {[llength $onMain]} {append text " [join $onMain {, }] fails on main too."}
             append text "\n\n[table $rows]"
             tell $dir $nums $text 1
-            if {[dict get $item branch] ne "" && [fake] eq ""} {
+            if {[dict get $item branch] ne "" && ([fake] eq "" || [standIn])} {
                 catch {git push -q --force-with-lease=refs/heads/[dict get $item branch]:$commit [remote] --delete [dict get $item branch]}
             }
             puts "land: $ref landed in [string range $sha 0 9]"
@@ -705,7 +715,7 @@ proc land::one {ref o} {
             set text "The land of `$ref` ($short) failed: $why. The branch stays. Fix it and push it again."
             if {[llength $rows]} {append text "\n\n[table $rows]"}
             tell $dir $nums $text 0
-            if {!$::land::quiet && [fake] eq ""} {
+            if {!$::land::quiet && ([fake] eq "" || [standIn])} {
                 set ch [open [file join $dir failed] a]; puts $ch $commit; close $ch
             }
             puts "land: $ref failed: $why"

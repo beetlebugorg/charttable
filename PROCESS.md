@@ -57,7 +57,7 @@ The model has two aims: `main` stays correct, and the work goes in at a steady p
 3. The coordinator merges them into `main` in one test tree and runs `tclsh tools/land.tcl -dry` on that tree.
 4. If a check fails, the coordinator finds the PR that causes the failure, removes it from the tree, and tells its worker.
 5. The coordinator checks that the head of each PR did not move during the test.
-6. Each change lands with `tclsh tools/land.tcl BRANCH`, or with a branch `land/NAME` for `tclsh tools/land.tcl -watch`. The lander merges it into `main`, runs the checks, fetches `main` again, pushes it with a fast-forward, and comments on its issues.
+6. Each change lands with `tclsh tools/land.tcl BRANCH`, or with a branch `land/NAME` for `tclsh tools/land.tcl -watch`. The lander checks out its tip, runs the checks, fetches `main` again, and fast-forwards `main` to the tip, so it makes no commit of its own and comments on its issues. A tip that is not on the newest main is refused: its author rebases or signs a merge of `main` into the branch, and pushes again.
 7. Real lands wait in a queue and go to main in the order that they started. A dry run does not wait in the queue.
 8. The workers continue to work during steps 2 to 7. A PR that arrives during a test goes into the next tree.
 9. After the lands, the coordinator reads the CI of `main` on the new head. While it is red, no other PR lands, except the fix of the red.
