@@ -845,6 +845,17 @@ pub const Map = struct {
         return n;
     }
 
+    /// Tiles of THIS view that failed: the source could not give them, or
+    /// their bytes did not decode. They draw nothing, so the view has holes.
+    /// A tile that the source does not have is not a failure.
+    pub fn failedWanted(self: *const Map) usize {
+        var n: usize = 0;
+        for (self.wanted.items) |k| {
+            if (self.cache.state(@bitCast(k)) == .failed) n += 1;
+        }
+        return n;
+    }
+
     /// One step of the raster cross-fade: rewrite the alphas of the live
     /// scene's fade spans in the quad paint stream and bump the paint
     /// generation, so the host re-uploads one buffer per step and the level

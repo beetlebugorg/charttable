@@ -1096,6 +1096,14 @@ export fn charttable_pending_tiles(h: ?*anyopaque) callconv(.c) u32 {
     return @intCast(self.m.pendingWanted());
 }
 
+/// How many tiles of this view failed, so that a host can say that a part of
+/// the map is missing.
+export fn charttable_failed_tiles(h: ?*anyopaque) callconv(.c) u32 {
+    const self = locked(h) orelse return 0;
+    defer self.mu.unlock();
+    return @intCast(self.m.failedWanted());
+}
+
 /// What the style draws at lon/lat, as a JSON array of hits in drawing
 /// order (query.zig). Returns the hit count, or a negative error. The JSON is
 /// borrowed until the next call of this function.
@@ -1284,6 +1292,7 @@ test "capi: every entry point is null-safe" {
     try testing.expectEqual(@as(c_int, 0), charttable_needs_redraw(null));
     try testing.expectEqual(@as(c_int, 0), charttable_idle(null));
     try testing.expectEqual(@as(u32, 0), charttable_pending_tiles(null));
+    try testing.expectEqual(@as(u32, 0), charttable_failed_tiles(null));
     try testing.expect(charttable_style_diagnostics(null, null) == null);
     charttable_close(null);
     charttable_pan(null, 1, 1);
@@ -1361,6 +1370,55 @@ test "capi: a tile that the host could not get comes when the network is back" {
         @import("util/lock.zig").sleepMs(1);
     }
     try testing.expect(cache.residentBytes() > 0);
+}
+
+test "capi: the map counts the failed tiles of the view, and not the empty ones" {
+    const Answers = struct {
+        const Answer = enum { tile, empty, no_tile, lost };
+        var map_handle: ?*anyopaque = null;
+        var answer: Answer = .tile;
+
+        fn onResource(req_id: u64, _: [*:0]const u8, _: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+            const tile = [_]u8{ 3 << 3 | 2, 12, 15 << 3 | 0, 2, 1 << 3 | 2, 5, 'a', 'r', 'e', 'a', 's', 5 << 3 | 0, 0x80, 0x20 };
+            const page = "<html>Sign in</html>";
+            switch (answer) {
+                .tile => charttable_resource_respond(map_handle, req_id, &tile, tile.len, 0),
+                .empty => charttable_resource_respond(map_handle, req_id, null, 0, 1),
+                .no_tile => charttable_resource_respond(map_handle, req_id, page, page.len, 0),
+                .lost => charttable_resource_respond(map_handle, req_id, null, 0, 2),
+            }
+        }
+    };
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"remote": {"type": "vector", "tiles": ["https://x/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "f", "type": "fill", "source": "remote", "source-layer": "areas"}]}
+    ;
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    Answers.map_handle = h;
+    try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+    try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+    charttable_set_resource_provider(h, Answers.onResource, null);
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "remote"));
+
+    // Each view is far from the others, so that it asks for tiles of its own.
+    for ([_]Answers.Answer{ .tile, .no_tile, .empty, .lost, .tile }, 0..) |answer, i| {
+        Answers.answer = answer;
+        var v = View{ .lon = -76.4767 + 10 * @as(f64, @floatFromInt(i)), .lat = 38.9763, .zoom = 14 };
+        charttable_set_view(h, &v);
+        var spins: usize = 0;
+        while (spins < 2000) : (spins += 1) {
+            _ = charttable_tick(h, 0);
+            if (charttable_idle(h) == 1) break;
+            @import("util/lock.zig").sleepMs(1);
+        }
+        try testing.expectEqual(@as(c_int, 1), charttable_idle(h));
+        const all: u32 = @intCast(handle(h).?.m.wanted.items.len);
+        try testing.expect(all > 0);
+        const failed: u32 = if (answer == .no_tile or answer == .lost) all else 0;
+        try testing.expectEqual(failed, charttable_failed_tiles(h));
+    }
 }
 
 test "capi: the map asks one time for a tile that is too large" {

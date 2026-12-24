@@ -354,6 +354,7 @@ pub const PmtilesLibrary = struct {
         // center, then anything that merely reaches it. Within a pass, the
         // chart compiled closest to this zoom wins, ties going to the
         // tighter cell.
+        var damaged = false;
         for ([3]Pass{ .fills, .center, .touches }) |pass| {
             var cand: [MAX_CANDIDATES]Entry = undefined;
             var n: usize = 0;
@@ -373,14 +374,19 @@ pub const PmtilesLibrary = struct {
                 }
             }.lt);
             for (list) |e| {
-                const bytes = e.reader.getTile(gpa, id.z, id.x, id.y) catch continue;
+                const bytes = e.reader.getTile(gpa, id.z, id.x, id.y) catch {
+                    damaged = true;
+                    continue;
+                };
                 if (bytes) |b| {
                     if (b.len > 0) return .{ .bytes = b };
                     gpa.free(b);
                 }
             }
         }
-        return .empty;
+        // "Empty" says that no archive has a tile here. An archive that has
+        // one and cannot read it must not look like open water.
+        return if (damaged) .failed else .empty;
     }
 
     fn boxArea(e: Entry) i64 {
@@ -1044,6 +1050,31 @@ test "cache: a tile that does not decode is not asked again" {
     cache.advance(1e9);
     try testing.expectEqual(State.failed, cache.want(key));
     try testing.expectEqual(@as(usize, 0), cache.reqs.items.len);
+}
+
+test "cache: a damaged entry of an archive in a library is a failure, not an empty tile" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const archive = try pmtiles.testBuildArchive(arena.allocator(), &.{
+        .{ .z = 1, .x = 0, .y = 0, .payload = "a tile" },
+    }, .{ .tile_comp = .gzip });
+    var reader = try pmtiles.Reader.init(a, archive);
+    defer reader.deinit();
+    reader.header.min_lon_e7 = -1_800_000_000;
+    reader.header.max_lon_e7 = 1_800_000_000;
+    reader.header.min_lat_e7 = -850_000_000;
+    reader.header.max_lat_e7 = 850_000_000;
+    var lib = PmtilesLibrary.init(a);
+    defer lib.deinit();
+    try lib.add(&reader);
+    const src = lib.source();
+
+    const good = src.fetch(src.ptr, arena.allocator(), .{ .z = 1, .x = 0, .y = 0 });
+    try testing.expectEqualStrings("a tile", good.bytes);
+    archive[reader.header.tile_data_offset] = 0; // The first byte of the gzip mark.
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), .{ .z = 1, .x = 0, .y = 0 }) == .failed);
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), .{ .z = 1, .x = 1, .y = 1 }) == .empty);
 }
 
 test "cache: eviction drops the least recently wanted and keeps this tick's" {

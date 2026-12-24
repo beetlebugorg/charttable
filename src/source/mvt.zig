@@ -195,6 +195,9 @@ pub fn decode(a: Allocator, data: []const u8) !Tile {
             try layers.append(a, try decodeLayer(a, try r.lenDelim()));
         } else try r.skip(wire);
     }
+    // A tile has a layer or no bytes. Other bytes can pass as fields that a
+    // reader skips, and the tile would then look like open water.
+    if (data.len > 0 and layers.items.len == 0) return error.Malformed;
     return .{ .layers = layers.items };
 }
 
@@ -491,6 +494,15 @@ test "multipoint stays one part; empty input is an empty tile" {
 
     const empty = try decode(a, &[_]u8{});
     try t.expectEqual(@as(usize, 0), empty.layers.len);
+}
+
+test "bytes with no layer are no tile" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    // Each is a complete field with a number that is not the one of a layer.
+    try t.expectError(error.Malformed, decode(arena.allocator(), &.{ 1 << 3 | 0, 7 }));
+    try t.expectError(error.Malformed, decode(arena.allocator(), "\nhello, all"[0..11]));
 }
 
 test "out-of-range tag indices are rejected at decode" {

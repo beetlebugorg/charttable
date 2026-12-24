@@ -334,6 +334,12 @@ int charttable_idle(charttable *);
 /* Tiles this view is still waiting on, for a progress readout. */
 uint32_t charttable_pending_tiles(charttable *);
 
+/* Tiles of this view that failed: the host answered with an error, or the
+ * bytes are no tile. The map draws nothing there, only the background of the
+ * style, so a hole can look like open water. Tell the user when this is not 0.
+ * A tile that does not exist (CHARTTABLE_RESOURCE_EMPTY) does not count. */
+uint32_t charttable_failed_tiles(charttable *);
+
 /* ---- query --------------------------------------------------------------- */
 
 /* What the style draws at lon/lat and `zoom`, with no surface: a JSON array

@@ -71,7 +71,7 @@ command charttable_idle {
             usleep(1000);
         }
     }
-    see {charttable_needs_redraw charttable_pending_tiles charttable_snapshot_rgba}
+    see {charttable_needs_redraw charttable_pending_tiles charttable_failed_tiles charttable_snapshot_rgba}
     zig {
         synopsis {pub fn idle(self: *Map) bool}
     }
@@ -88,6 +88,22 @@ command charttable_pending_tiles {
     see {charttable_idle}
     zig {
         synopsis {pub fn pendingWanted(self: *const Map) usize}
+    }
+}
+
+command charttable_failed_tiles {
+    group {c:Frame loop}
+    synopsis {uint32_t charttable_failed_tiles(charttable *);}
+    summary {Gives the number of tiles of the view that failed.}
+    description {
+        A tile failed when the host answered with `CHARTTABLE_RESOURCE_FAILED`, when a PMTiles archive has the tile and cannot read it, or when the bytes are no tile. The map draws nothing at its place, so the user sees the background of the style. On a chart, that can look like open water. When the number is not 0, tell the user that a part of the map is missing.
+
+        A tile that does not exist (`CHARTTABLE_RESOURCE_EMPTY`) does not count. The number is for the view that the last tick chose, and it includes tiles just outside of the picture. It goes down when a later answer has the tile.
+    }
+    returns {The number of tiles. 0 for a NULL handle.}
+    see {charttable_idle charttable_pending_tiles charttable_resource_respond}
+    zig {
+        synopsis {pub fn failedWanted(self: *const Map) usize}
     }
 }
 

@@ -481,9 +481,9 @@ fn testWriteHeader(h: Header, buf: *[HEADER_LEN]u8) void {
     wr.i32le(buf, 123, h.center_lat_e7);
 }
 
-const TestTile = struct { z: u8, x: u32, y: u32, payload: []const u8 };
+pub const TestTile = struct { z: u8, x: u32, y: u32, payload: []const u8 };
 
-const TestOpts = struct {
+pub const TestOpts = struct {
     internal: Compression = .none,
     tile_comp: Compression = .none,
     leaf: bool = false,
@@ -493,7 +493,7 @@ const TestOpts = struct {
 /// Assemble a whole archive in memory. Tiles must arrive in ascending
 /// Hilbert-id order; identical adjacent payloads merge into run-length
 /// entries (as a clustered writer would emit them).
-fn testBuildArchive(a: Allocator, tiles_in: []const TestTile, opts: TestOpts) ![]u8 {
+pub fn testBuildArchive(a: Allocator, tiles_in: []const TestTile, opts: TestOpts) ![]u8 {
     var data = std.ArrayList(u8).empty;
     var entries = std.ArrayList(Entry).empty;
     var min_z: u8 = 255;
