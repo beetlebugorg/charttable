@@ -480,6 +480,8 @@ const Result = struct {
     payload: Payload = .none,
     arena: ?*std.heap.ArenaAllocator = null,
     bytes: usize = 0,
+    /// `Cache.epochs` of the source when a worker took the request.
+    epoch: u32 = 0,
     /// The source did not get the tile. Bytes that do not decode are not
     /// `lost`: they would be the same bytes again.
     lost: bool = false,
@@ -522,6 +524,11 @@ pub const Cache = struct {
     reqs: std.ArrayListUnmanaged(u64) = .empty,
     results: std.ArrayListUnmanaged(Result) = .empty,
     inflight: usize = 0,
+    /// Counts the times that a source forgot its tiles. A result with an older
+    /// number is a tile of what the source was before.
+    epochs: [max_sources]u32 = @splat(0),
+    /// The places that a removed source gave back.
+    unused: std.StaticBitSet(max_sources) = .empty,
     stop: bool = false,
     threads: std.ArrayListUnmanaged(std.Thread) = .empty,
 
@@ -576,6 +583,13 @@ pub const Cache = struct {
     }
 
     pub fn addSource(self: *Cache, src: Source) error{ OutOfMemory, TooManySources }!usize {
+        self.mu.lock(); // a worker reads the list
+        defer self.mu.unlock();
+        if (self.unused.findFirstSet()) |i| {
+            self.unused.unset(i);
+            self.sources.items[i] = src;
+            return i;
+        }
         const i = self.sources.items.len;
         // Key.source is 3 bits, so index 8 does not fit. This used to be a
         // std.debug.assert, which is compiled out of the fast mode: the append
@@ -603,6 +617,63 @@ pub const Cache = struct {
         };
         self.ensureWorkers();
         return .loading;
+    }
+
+    /// Another way to the same tiles. The tiles stay.
+    pub fn replaceSource(self: *Cache, i: usize, src: Source) void {
+        self.mu.lock();
+        defer self.mu.unlock();
+        self.sources.items[i] = src;
+    }
+
+    /// Take a source away. Its tiles go, a tile on its way is dropped when it
+    /// lands, and the next `addSource` gets its place.
+    pub fn removeSource(self: *Cache, i: usize) void {
+        if (!self.hasSource(i)) return;
+        self.forget(i);
+        self.mu.lock();
+        defer self.mu.unlock();
+        self.sources.items[i] = .{ .fetch = fetchNothing };
+        self.unused.set(i);
+    }
+
+    pub fn hasSource(self: *const Cache, i: usize) bool {
+        return i < self.sources.items.len and !self.unused.isSet(i);
+    }
+
+    fn fetchNothing(_: ?*anyopaque, _: Allocator, _: coord.TileId) Fetch {
+        return .empty;
+    }
+
+    fn forget(self: *Cache, i: usize) void {
+        const of = struct {
+            fn source(k: u64) usize {
+                return @as(Key, @bitCast(k)).source;
+            }
+        }.source;
+        {
+            self.mu.lock();
+            defer self.mu.unlock();
+            self.epochs[i] +%= 1;
+            var n: usize = 0;
+            for (self.reqs.items) |k| {
+                if (of(k) == i) continue;
+                self.reqs.items[n] = k;
+                n += 1;
+            }
+            self.reqs.shrinkRetainingCapacity(n);
+        }
+        // Removing invalidates the iterator, so each pass takes one.
+        while (true) {
+            var it = self.slots.keyIterator();
+            const k = while (it.next()) |k| {
+                if (of(k.*) == i) break k.*;
+            } else break;
+            var slot = self.slots.fetchRemove(k).?.value;
+            self.resident -|= slot.bytes;
+            self.freeSlot(&slot);
+        }
+        self.generation += 1;
     }
 
     /// The decoded VECTOR tile, or null while it is loading, empty, failed,
@@ -677,8 +748,9 @@ pub const Cache = struct {
             self.mu.unlock();
             const r = maybe orelse break;
 
-            const s = self.slots.getPtr(r.key) orelse {
-                // Evicted while in flight: drop what came back.
+            const old = r.epoch != self.epochs[@as(Key, @bitCast(r.key)).source];
+            const s = (if (old) null else self.slots.getPtr(r.key)) orelse {
+                // Evicted or forgotten while in flight: drop what came back.
                 self.freeResult(r);
                 continue;
             };
@@ -796,6 +868,13 @@ pub const Cache = struct {
             }
             const maybe = self.reqs.pop();
             if (maybe) |_| self.inflight += 1;
+            var src: ?Source = null;
+            var epoch: u32 = 0;
+            if (maybe) |k| {
+                const i = @as(Key, @bitCast(k)).source;
+                if (i < self.sources.items.len) src = self.sources.items[i];
+                epoch = self.epochs[i];
+            }
             self.mu.unlock();
             const k = maybe orelse {
                 sleepMs(idle_ms);
@@ -804,7 +883,8 @@ pub const Cache = struct {
             };
             idle_ms = 1;
 
-            const res = self.load(k);
+            var res: Result = if (src) |s| self.load(k, s) else .{ .key = k, .state = .failed };
+            res.epoch = epoch;
             self.mu.lock();
             const posted = if (self.results.append(self.gpa, res)) true else |_| false;
             // `tick` decrements inflight for every result it drains, so a
@@ -818,11 +898,8 @@ pub const Cache = struct {
     /// Fetch + decode one tile on a worker. Everything the decode allocates
     /// lives in the tile's own arena, so adopting is a pointer move and
     /// eviction is one `arena.deinit`.
-    fn load(self: *Cache, k: u64) Result {
+    fn load(self: *Cache, k: u64, src: Source) Result {
         const key: Key = @bitCast(k);
-        if (key.source >= self.sources.items.len) return .{ .key = k, .state = .failed };
-        const src = self.sources.items[key.source];
-
         const ar = self.gpa.create(std.heap.ArenaAllocator) catch
             return .{ .key = k, .state = .failed };
         ar.* = std.heap.ArenaAllocator.init(self.gpa);
@@ -1211,6 +1288,62 @@ test "cache: eviction drops the least recently wanted and keeps this tick's" {
         _ = cache.tick();
     }
     try testing.expect(cache.residentBytes() <= cache.opts.budget_bytes);
+}
+
+test "cache: a removed source takes its tiles, and its place is free" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var one = FakeSource{};
+    defer one.tiles.deinit(a);
+    var two = FakeSource{};
+    defer two.tiles.deinit(a);
+    const id = coord.TileId{ .z = 3, .x = 4, .y = 2 };
+    try one.tiles.put(a, coord.zxyToTileId(3, 4, 2), try emptyLayerTile(arena.allocator(), "one"));
+    try two.tiles.put(a, coord.zxyToTileId(3, 4, 2), try emptyLayerTile(arena.allocator(), "two"));
+
+    var cache = Cache.init(a, .{ .workers = 1 });
+    defer cache.deinit();
+    const other = try cache.addSource(two.source());
+    const i = try cache.addSource(one.source());
+    const Settled = struct {
+        fn pred(c: *Cache) bool {
+            return c.pending() == 0;
+        }
+    };
+    _ = cache.want(Key.of(i, id));
+    _ = cache.want(Key.of(other, id));
+    try testing.expect(settle(&cache, Settled.pred));
+    try testing.expectEqualStrings("one", cache.get(Key.of(i, id)).?.layers[0].name);
+
+    cache.removeSource(i);
+    try testing.expect(!cache.hasSource(i));
+    try testing.expect(cache.state(Key.of(i, id)) == null);
+    try testing.expect(cache.get(Key.of(other, id)) != null);
+
+    // The next source has the place, and none of the tiles.
+    try testing.expectEqual(i, try cache.addSource(two.source()));
+    _ = cache.want(Key.of(i, id));
+    try testing.expect(settle(&cache, Settled.pred));
+    try testing.expectEqualStrings("two", cache.get(Key.of(i, id)).?.layers[0].name);
+}
+
+test "cache: a tile that was on its way when its source went does not land" {
+    const a = testing.allocator;
+    var cache = Cache.init(a, .{ .workers = 0 });
+    defer cache.deinit();
+    var fake = FakeSource{};
+    defer fake.tiles.deinit(a);
+    const i = try cache.addSource(fake.source());
+    const key = Key.of(i, .{ .z = 3, .x = 4, .y = 2 });
+    const late = Result{ .key = key.pack(), .state = .empty, .epoch = cache.epochs[i] };
+
+    cache.removeSource(i);
+    _ = try cache.addSource(fake.source());
+    try testing.expectEqual(State.loading, cache.want(key));
+    try cache.results.append(a, late);
+    _ = cache.tick();
+    try testing.expectEqual(State.loading, cache.state(key).?);
 }
 
 test "Key round-trips a tile id through 64 bits" {

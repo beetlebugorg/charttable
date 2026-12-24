@@ -163,6 +163,20 @@ pub const Provider = struct {
         self.pending.clearRetainingCapacity();
     }
 
+    /// Forget every tile and every ask. An answer that comes for an older ask is
+    /// ignored, because an id is used one time.
+    pub fn reset(self: *Provider) void {
+        self.mu.lock();
+        defer self.mu.unlock();
+        var it = self.entries.valueIterator();
+        while (it.next()) |e| {
+            if (e.* == .ready) self.gpa.free(e.ready);
+        }
+        self.entries.clearRetainingCapacity();
+        self.by_id.clearRetainingCapacity();
+        self.pending.clearRetainingCapacity();
+    }
+
     pub fn pendingCount(self: *Provider) usize {
         self.mu.lock();
         defer self.mu.unlock();
@@ -321,4 +335,32 @@ test "provider: a real tile round-trips through the cache's workers" {
     const tile = cache.get(key) orelse return error.NeverArrived;
     try testing.expectEqual(@as(usize, 1), tile.layers.len);
     try testing.expectEqualStrings("areas", tile.layers[0].name);
+}
+
+test "provider: after a reset an old answer is ignored, and the tile is asked anew" {
+    const a = testing.allocator;
+    var p = Provider.init(a);
+    defer p.deinit();
+    const src = p.source();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const id = coord.TileId{ .z = 3, .x = 4, .y = 2 };
+    const next = coord.TileId{ .z = 3, .x = 5, .y = 2 };
+    var asks: std.ArrayListUnmanaged(Request) = .empty;
+    defer asks.deinit(a);
+
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), id) == .not_ready);
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), next) == .not_ready);
+    p.drain(&asks, a);
+    p.respond(asks.items[1].id, "old", .ok);
+    p.reset();
+    p.respond(asks.items[0].id, "old", .ok);
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), id) == .not_ready);
+    try testing.expect(src.fetch(src.ptr, arena.allocator(), next) == .not_ready);
+    asks.clearRetainingCapacity();
+    p.drain(&asks, a);
+    try testing.expectEqual(@as(usize, 2), asks.items.len);
+    p.respond(asks.items[0].id, "new", .ok);
+    const got = src.fetch(src.ptr, arena.allocator(), id);
+    try testing.expectEqualStrings("new", got.bytes);
 }
