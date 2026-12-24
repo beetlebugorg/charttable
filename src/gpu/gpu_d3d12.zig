@@ -281,6 +281,11 @@ pub const Gpu = struct {
     /// store's generation moves — a host batch or a zoom step, not a frame.
     overlay_buf: Buffer = .{},
     overlay_count: u32 = 0,
+    /// The letters over it, and their paint (scene.Overlay).
+    overlay_qbuf: Buffer = .{},
+    overlay_qpbuf: Buffer = .{},
+    overlay_letters: u32 = 0,
+    overlay_halo: [4]f32 = .{ 0, 0, 0, 0 },
     overlay_gen: u64 = 0, // 0 = nothing uploaded yet (a built store is >= 1)
     /// The overlay pass's own frame uniform: the chart's, with the MVP
     /// rebuilt for the overlay's origin. setOverlay writes it, and it is the
@@ -1420,14 +1425,22 @@ pub const Gpu = struct {
     /// The host's own geometry, drawn after the scene in the same command list
     /// so the two cannot tear apart. `generation` only moves when the vertices
     /// changed, so a still overlay re-uploads nothing.
-    pub fn setOverlay(self: *Gpu, verts: []const scene.OverlayVertex, generation: u64, u: Uniforms) !void {
+    pub fn setOverlay(self: *Gpu, o: scene.Overlay, u: Uniforms) !void {
         self.overlay_u = u;
-        if (generation == self.overlay_gen) return;
-        self.overlay_gen = generation;
+        if (o.generation == self.overlay_gen) return;
+        self.overlay_gen = o.generation;
         self.freeOverlayBuf();
-        if (verts.len == 0) return;
-        self.overlay_buf = try self.upload(std.mem.sliceAsBytes(verts));
-        self.overlay_count = @intCast(verts.len);
+        self.overlay_halo = o.halo;
+        if (o.triangles.len > 0) {
+            self.overlay_buf = try self.upload(std.mem.sliceAsBytes(o.triangles));
+            self.overlay_count = @intCast(o.triangles.len);
+        }
+        const letters = o.drawnLetters();
+        if (letters.len > 0) {
+            self.overlay_qbuf = try self.upload(std.mem.sliceAsBytes(letters));
+            self.overlay_qpbuf = try self.upload(std.mem.sliceAsBytes(o.letter_paint));
+            self.overlay_letters = @intCast(letters.len);
+        }
     }
 
     pub fn clearOverlay(self: *Gpu) void {
@@ -1436,11 +1449,13 @@ pub const Gpu = struct {
     }
 
     fn freeOverlayBuf(self: *Gpu) void {
-        if (self.overlay_buf.res != null) {
+        const bufs = [_]*Buffer{ &self.overlay_buf, &self.overlay_qbuf, &self.overlay_qpbuf };
+        for (bufs) |b| if (b.res != null) {
             self.waitFence(self.frame_fence_value);
-            self.destroyBuffer(&self.overlay_buf);
-        }
+            self.destroyBuffer(b);
+        };
         self.overlay_count = 0;
+        self.overlay_letters = 0;
     }
 
     // ---- the frame ----------------------------------------------------------
@@ -1491,6 +1506,7 @@ pub const Gpu = struct {
         // The overlay runs even when there is no scene — an own-ship symbol
         // must not vanish because the chart is still loading.
         self.recordOverlay(cmd);
+        self.recordOverlayLetters(cmd);
     }
 
     /// The chart itself, in paint order.
@@ -1623,6 +1639,28 @@ pub const Gpu = struct {
         const vaddr = self.pushUniform(&self.overlay_u) orelse return;
         cmd.SetGraphicsRootConstantBufferView(0, vaddr);
         cmd.DrawInstanced(self.overlay_count, 1, 0, 0);
+    }
+
+    /// The letters, with the pipeline and the atlas of the map's own text.
+    /// With no glyph atlas they do not draw, and the triangles still do.
+    fn recordOverlayLetters(self: *Gpu, cmd: *d3d.ID3D12GraphicsCommandList) void {
+        if (self.overlay_letters == 0) return;
+        const pso = self.pso_sdf orelse return;
+        const tex = self.glyph_tex orelse return;
+        cmd.SetPipelineState(pso);
+        const views = [3]d3d.D3D12_VERTEX_BUFFER_VIEW{
+            vbv(self.overlay_qbuf, @sizeOf(scene.Quad)),
+            vbv(self.overlay_qpbuf, @sizeOf(scene.PaintVertex)),
+            vbv(self.overlay_qpbuf, @sizeOf(scene.PaintVertex)),
+        };
+        cmd.IASetVertexBuffers(0, 3, &views);
+        var uu = self.overlay_u;
+        uu.color = self.overlay_halo;
+        const addr = self.pushUniform(&uu) orelse return;
+        cmd.SetGraphicsRootConstantBufferView(0, addr);
+        cmd.SetGraphicsRootDescriptorTable(1, tex.gpu);
+        cmd.SetGraphicsRootConstantBufferView(2, addr);
+        cmd.DrawInstanced(self.overlay_letters, 1, 0, 0);
     }
 
     /// Render one frame to the window and present. Returns false if no window.
@@ -1789,6 +1827,13 @@ test "the vertex layouts match the scene contract" {
     try std.testing.expectEqual(@as(u32, @offsetOf(scene.Quad, "flags")), quad_elems[5].AlignedByteOffset);
     try std.testing.expectEqual(@as(usize, 5), pattern_elems.len);
     try std.testing.expectEqual(@as(u32, 8), overlay_elems[1].AlignedByteOffset);
+}
+
+test "d3d12: the letters of the host draw over its triangles" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    var g = Gpu.init(.{ .width = 64, .height = 64 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    try @import("overlay_test.zig").run(&g, Uniforms);
 }
 
 test "a window with no handle does not open a device" {

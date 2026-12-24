@@ -111,6 +111,11 @@ pub const Gpu = struct {
     // ---- host overlay (see setOverlay) --------------------------------------
     overlay_buf: ?*mc.ctm_buf = null,
     overlay_count: u32 = 0,
+    /// The letters over it, and their paint (scene.Overlay).
+    overlay_qbuf: ?*mc.ctm_buf = null,
+    overlay_qpbuf: ?*mc.ctm_buf = null,
+    overlay_letters: u32 = 0,
+    overlay_halo: [4]f32 = .{ 0, 0, 0, 0 },
     /// The generation the buffer holds, so a host may hand the same frame over
     /// every tick and pay nothing.
     overlay_gen: u64 = 0,
@@ -537,16 +542,26 @@ pub const Gpu = struct {
     /// here is safe). `u` is taken every time: the vertices are relative to
     /// the frame's origin, so the pass needs the mvp and wrap built for THAT
     /// origin, and the camera moves every frame while the geometry does not.
-    pub fn setOverlay(self: *Gpu, verts: []const scene.OverlayVertex, generation: u64, u: Uniforms) !void {
+    pub fn setOverlay(self: *Gpu, o: scene.Overlay, u: Uniforms) !void {
         self.overlay_u = u;
-        if (generation == self.overlay_gen) return;
-        self.overlay_gen = generation;
+        if (o.generation == self.overlay_gen) return;
+        self.overlay_gen = o.generation;
         self.freeOverlayBuf();
-        if (verts.len == 0) return;
-        const bytes = std.mem.sliceAsBytes(verts);
-        self.overlay_buf = mc.ctm_new_buffer(self.ctx, bytes.ptr, bytes.len) orelse
-            return error.MetalFailure;
-        self.overlay_count = @intCast(verts.len);
+        self.overlay_halo = o.halo;
+        if (o.triangles.len > 0) {
+            self.overlay_buf = try self.overlayBuffer(std.mem.sliceAsBytes(o.triangles));
+            self.overlay_count = @intCast(o.triangles.len);
+        }
+        const letters = o.drawnLetters();
+        if (letters.len > 0) {
+            self.overlay_qbuf = try self.overlayBuffer(std.mem.sliceAsBytes(letters));
+            self.overlay_qpbuf = try self.overlayBuffer(std.mem.sliceAsBytes(o.letter_paint));
+            self.overlay_letters = @intCast(letters.len);
+        }
+    }
+
+    fn overlayBuffer(self: *Gpu, bytes: []const u8) !*mc.ctm_buf {
+        return mc.ctm_new_buffer(self.ctx, bytes.ptr, bytes.len) orelse error.MetalFailure;
     }
 
     /// Drop the overlay geometry. The next setOverlay re-uploads whatever the
@@ -558,9 +573,13 @@ pub const Gpu = struct {
     }
 
     fn freeOverlayBuf(self: *Gpu) void {
-        if (self.overlay_buf) |b| mc.ctm_free_buffer(b);
-        self.overlay_buf = null;
+        const bufs = [_]*?*mc.ctm_buf{ &self.overlay_buf, &self.overlay_qbuf, &self.overlay_qpbuf };
+        for (bufs) |b| {
+            if (b.*) |x| mc.ctm_free_buffer(x);
+            b.* = null;
+        }
         self.overlay_count = 0;
+        self.overlay_letters = 0;
     }
 
     /// Draw the host's geometry LAST, after the whole scene, in the same
@@ -576,6 +595,25 @@ pub const Gpu = struct {
         mc.ctm_bind_vbuf(f, buf);
         mc.ctm_set_uniforms(f, &u, @sizeOf(Uniforms));
         mc.ctm_draw(f, 0, self.overlay_count);
+    }
+
+    /// The letters, with the pipeline and the atlas of the map's own text.
+    /// With no glyph atlas they do not draw, and the triangles still do.
+    fn recordOverlayLetters(self: *Gpu, f: *mc.ctm_frame) void {
+        if (self.overlay_letters == 0) return;
+        const quads = self.overlay_qbuf orelse return;
+        const paint = self.overlay_qpbuf orelse return;
+        const tex = self.glyph_tex orelse return;
+        var u = self.overlay_u orelse return;
+        u.color = self.overlay_halo;
+        mc.ctm_set_depth_mode(f, 0);
+        mc.ctm_set_pipeline(f, mc.CTM_PIPE_SDF);
+        mc.ctm_bind_vbuf(f, quads);
+        mc.ctm_bind_paint(f, paint);
+        mc.ctm_bind_paint_hi(f, paint);
+        mc.ctm_bind_texture(f, tex);
+        mc.ctm_set_uniforms(f, &u, @sizeOf(Uniforms));
+        mc.ctm_draw(f, 0, self.overlay_letters);
     }
 
     fn recordScene(self: *Gpu, f: *mc.ctm_frame, u: Uniforms) void {
@@ -703,6 +741,7 @@ pub const Gpu = struct {
         }
         self.recordScene(f, u);
         self.recordOverlay(f);
+        self.recordOverlayLetters(f);
         mc.ctm_end_frame(f);
         return true;
     }
@@ -735,6 +774,7 @@ pub const Gpu = struct {
         }
         self.recordScene(f, u);
         self.recordOverlay(f);
+        self.recordOverlayLetters(f);
         mc.ctm_end_frame_cb(f, done, user);
         return true;
     }
@@ -772,6 +812,7 @@ pub const Gpu = struct {
         const f = mc.ctm_begin_frame_tex(self.ctx, mc.ctm_texture_mtl(t.tex), &clear, null, null) orelse return false;
         self.recordScene(f, u);
         self.recordOverlay(f);
+        self.recordOverlayLetters(f);
         mc.ctm_end_frame_wait(f);
         return true;
     }
@@ -787,6 +828,7 @@ pub const Gpu = struct {
         const f = mc.ctm_begin_offscreen(self.ctx, self.width, self.height, &clear) orelse return error.MetalFailure;
         self.recordScene(f, u);
         self.recordOverlay(f);
+        self.recordOverlayLetters(f);
         const n = @as(usize, self.width) * self.height * 4;
         const pixels = try alloc.alloc(u8, n);
         errdefer alloc.free(pixels);
@@ -814,6 +856,13 @@ pub const Gpu = struct {
 // triangle drawn through the phase-A depth pre-pass in its PAINT color, a
 // blended triangle through phase B, and a range whose zmax sits below the
 // frame's zoom culled by the shader gate. macOS-only (needs a Metal device).
+
+test "metal: the letters of the host draw over its triangles" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var g = try Gpu.init(.{ .width = 64, .height = 64 });
+    defer g.deinit();
+    try @import("overlay_test.zig").run(&g, Uniforms);
+}
 
 test "metal offscreen smoke: paint stream draws, zoom gate culls" {
     if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
