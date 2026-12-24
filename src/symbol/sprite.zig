@@ -76,8 +76,15 @@ pub fn validRatio(r: f32) bool {
     return r >= min_pixel_ratio and r <= max_pixel_ratio;
 }
 
+/// The number of the next sheet, so that no two sheets of this process have the
+/// same one.
+var next_sheet: std.atomic.Value(u64) = .init(1);
+
 pub const Sprite = struct {
     alloc: Allocator,
+    /// Which sheet this is. A scene keeps the number of the sheet that its
+    /// places belong to (Map.uploadSprite).
+    sheet: u64,
     /// The atlas plane: RGBA8, `width * height * 4`. Rows [0, sheet_height)
     /// are the decoded sheet; the region below is the runtime-image area.
     rgba: []u8,
@@ -108,6 +115,7 @@ pub const Sprite = struct {
         const img = try png.read(ta, sheet_png);
         var self = Sprite{
             .alloc = alloc,
+            .sheet = next_sheet.fetchAdd(1, .monotonic),
             .rgba = try alloc.dupe(u8, img.rgba),
             .width = img.w,
             .height = img.h,
@@ -193,7 +201,7 @@ pub const Sprite = struct {
     /// accepts runtime images — charttable_add_image must work either way.
     pub fn initEmpty(alloc: Allocator, width: u32) Error!Sprite {
         if (width == 0 or width > max_height) return error.Unsupported;
-        return .{ .alloc = alloc, .rgba = &.{}, .width = width, .height = 0 };
+        return .{ .alloc = alloc, .sheet = next_sheet.fetchAdd(1, .monotonic), .rgba = &.{}, .width = width, .height = 0 };
     }
 
     pub fn deinit(self: *Sprite) void {
@@ -204,8 +212,9 @@ pub const Sprite = struct {
         self.* = undefined;
     }
 
-    /// Resolve an image name. UVs are computed against the current atlas
-    /// dimensions, so they stay valid across growth.
+    /// Resolve an image name. The UVs are shares of the size that the atlas
+    /// has now, so they fit no texture of another height. A scene keeps that
+    /// height, and Map.uploadSprite gives the texture the same one.
     pub fn lookup(self: *const Sprite, name: []const u8) ?Icon {
         const c = self.entries.get(name) orelse return null;
         const fw: f32 = @floatFromInt(self.width);

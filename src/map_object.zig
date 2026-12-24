@@ -41,6 +41,7 @@ const types = @import("scene/types.zig");
 const clock = @import("util/clock.zig");
 const gpu = @import("gpu/gpu.zig");
 const queries = @import("query.zig");
+const sprites = @import("symbol/sprite.zig");
 const mvt_dec = @import("source/mvt.zig");
 const mlt_dec = @import("source/mlt.zig");
 
@@ -208,6 +209,12 @@ pub const Map = struct {
     cache: caches.Cache,
     cam: cameras.Camera,
     assets: Assets = .{},
+    /// The sheet of signs that the scene on the screen was built with, and its
+    /// height at that time. The texture has the same (uploadSprite).
+    sheet: Sheet = .{},
+    /// The sheet of the scene on the screen, when the host has a new one
+    /// already (retireSprite). It goes when a scene with the new one comes.
+    retired: ?sprites.Sprite = null,
     /// The physical size multiplier for symbols, text and line widths — what
     /// tile57's style Options calls size_scale: "the host's _featureSizeScale
     /// from its calibrated CSS-pixel pitch". The sprite is rasterized at the
@@ -402,6 +409,7 @@ pub const Map = struct {
         for (&self.arenas) |*a| a.deinit();
         for (self.bound.items) |b| self.gpa.free(b.name);
         self.bound.deinit(self.gpa);
+        self.dropRetired();
         self.resident.deinit(self.gpa);
         self.wanted.deinit(self.gpa);
         self.* = undefined;
@@ -632,6 +640,23 @@ pub const Map = struct {
         self.assets = assets;
         self.style_generation += 1;
         self.dirty = true;
+    }
+
+    /// Take the sheet of signs that a new one replaces. The scene on the
+    /// screen has its places, so its pixels stay until the first scene with
+    /// the new sheet lands. Call setAssets with the new one after this. The
+    /// Map frees `old` with the allocator that made it.
+    pub fn retireSprite(self: *Map, old: sprites.Sprite) void {
+        self.waitForBuild(); // the worker reads it
+        var s = old;
+        if (self.built == null or s.sheet != self.sheet.id) return s.deinit();
+        self.dropRetired();
+        self.retired = s;
+    }
+
+    fn dropRetired(self: *Map) void {
+        if (self.retired) |*s| s.deinit();
+        self.retired = null;
     }
 
     // ---- camera --------------------------------------------------------------
@@ -1264,7 +1289,17 @@ pub const Map = struct {
     pub const Uploaded = struct {
         scene: u64 = 0,
         paint: u64 = 0,
+        /// The sheet of signs in the texture (uploadSprite).
+        sheet: Sheet = .{},
+        /// Its pixels: the count of changes of the sheet, and the row where
+        /// the next image can begin.
+        sprite: u32 = 0,
+        row: u32 = 0,
     };
+
+    /// One sheet of signs at one height. The places of a scene are shares of
+    /// the height, so they fit a texture of this sheet and height, and no other.
+    pub const Sheet = struct { id: u64 = 0, height: u32 = 0 };
 
     /// Register the Gpu the build worker stages GPU scenes against. With one
     /// registered, a finished build lands in uploadIfChanged as adoptScene, a
@@ -1306,7 +1341,40 @@ pub const Map = struct {
     /// Bring `g` up to date with the current scene and report whether
     /// anything was sent. Split from drawing so a host can upload on a
     /// worker-fed frame boundary and draw whenever it likes.
+    ///
+    /// The sheet of signs goes with the scene, in this one call: a sheet that
+    /// comes one frame before its scene shows a wrong sign for a buoy.
     pub fn uploadIfChanged(self: *Map, g: *gpu.Gpu, state: *Uploaded) !bool {
+        const sprite = self.uploadSprite(g, state);
+        return try self.uploadScene(g, state) or sprite;
+    }
+
+    /// Give the texture the sheet and the height that the places of the scene
+    /// on the screen belong to. The sheet of the host can be a newer one, or
+    /// higher by the images that came since. Both wait for their scene.
+    fn uploadSprite(self: *Map, g: *gpu.Gpu, state: *Uploaded) bool {
+        const sp = for ([_]?*const sprites.Sprite{ self.assets.sprite, if (self.retired) |*r| r else null }) |s| {
+            if (s) |x| if (x.sheet == self.sheet.id) break x;
+        } else return false;
+        const h = self.sheet.height;
+        if (h == 0) return false;
+        const px = sp.rgba[0 .. @as(usize, sp.width) * h * 4];
+        if (std.meta.eql(state.sheet, self.sheet)) {
+            if (state.sprite == sp.generation) return false;
+            // An image goes below the last row of images or beside them, so
+            // the rows above did not change. A whole sheet took 20 to 64 ms,
+            // for each group of missing images.
+            const end = @min(h, sp.pen_y + sp.row_h);
+            const same = end <= state.row or g.updateSpriteAtlasRows(px, sp.width, h, state.row, end - state.row);
+            if (!same) g.uploadSpriteAtlas(px, sp.width, h) catch return false;
+        } else g.uploadSpriteAtlas(px, sp.width, h) catch return false;
+        state.sheet = self.sheet;
+        state.sprite = sp.generation;
+        state.row = sp.pen_y;
+        return true;
+    }
+
+    fn uploadScene(self: *Map, g: *gpu.Gpu, state: *Uploaded) !bool {
         // Deliberately does NOT wait for a build in flight. It uploads the
         // LIVE scene, which the worker never touches -- it writes the other
         // arena and stages its result. Waiting here handed the frame thread
@@ -1702,6 +1770,7 @@ pub const Map = struct {
         failed: bool = false,
         origin: cameras.Vec2 = .{ .x = 0, .y = 0 },
         zoom: f64 = 0,
+        sheet: Sheet = .{},
     };
 
     /// Everything a build needs from the CAMERA, read once on the owner
@@ -1920,6 +1989,8 @@ pub const Map = struct {
             .partial = deferred > 0,
             .origin = origin,
             .zoom = zoom,
+            // No image comes into the sheet during a build.
+            .sheet = if (self.assets.sprite) |s| .{ .id = s.sheet, .height = s.height } else .{},
         };
     }
 
@@ -1937,6 +2008,8 @@ pub const Map = struct {
             return;
         }
         self.built = st.built;
+        self.sheet = st.sheet;
+        if (self.retired) |s| if (s.sheet != self.sheet.id) self.dropRetired();
         self.source_gone = false;
         self.live = st.arena;
         self.scene_generation += 1;
@@ -3238,7 +3311,6 @@ test "Map: rebuild phase profile" {
     // Without assets every symbol layer is skipped, and the global pass --
     // the half of a rebuild that CANNOT be cached per tile -- profiles as
     // 0 ms, which is not a result, it is an absence.
-    const sprites = @import("symbol/sprite.zig");
     const glyphs = @import("symbol/glyphs.zig");
     var sprite_store: ?sprites.Sprite = null;
     defer if (sprite_store) |*sp| sp.deinit();

@@ -27,6 +27,7 @@ const caches = @import("source/cache.zig");
 const pmtiles = @import("source/pmtiles.zig");
 const providers = @import("source/provider.zig");
 const sprites = @import("symbol/sprite.zig");
+const png = @import("util/png.zig");
 const glyphs = @import("symbol/glyphs.zig");
 const cameras = @import("camera.zig");
 const coord = @import("source/coord.zig");
@@ -148,11 +149,10 @@ const Handle = struct {
 
     sprite: ?sprites.Sprite = null,
     glyph_atlas: ?glyphs.GlyphAtlas = null,
-    /// Atlas pixels the SURFACE currently holds. The Map's assets and the
-    /// GPU's textures are two different things: loading a sprite tells the
-    /// layout what an icon looks like, uploading it is what lets the batcher
-    /// draw the range at all.
-    sprite_uploaded: u32 = 0,
+    /// The glyphs have changed since the SURFACE got them. The Map's assets and
+    /// the GPU's textures are two different things: the layout reads the one,
+    /// and the batcher draws from the other. The signs go to the surface with
+    /// their scene (Map.uploadIfChanged).
     glyphs_dirty: bool = false,
 
     /// The decoder of the host. Set before the first source, so the worker
@@ -324,7 +324,6 @@ export fn charttable_attach_surface(
     };
     self.uploaded = .{};
     // A fresh surface holds no textures.
-    self.sprite_uploaded = 0;
     self.glyphs_dirty = self.glyph_atlas != null;
     self.m.setViewport(@floatFromInt(w_px), @floatFromInt(h_px));
     return OK;
@@ -876,7 +875,6 @@ fn applyImage(
     self.sprite.?.addImage(name, rgba, w, h_px, pixel_ratio) catch return ERR_ARG;
     // New pixels mean an icon that was missing may now resolve: re-lay-out.
     self.m.setAssets(.{ .sprite = &self.sprite.?, .glyph_atlas = if (self.glyph_atlas) |*a| a else null });
-    self.uploaded = .{};
     return OK;
 }
 
@@ -930,13 +928,11 @@ export fn charttable_set_sprite(
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
     flushPendingImages(self);
-    var loaded = sprites.Sprite.load(self.gpa, index_json[0..json_len], png_bytes[0..png_len]) catch
+    const loaded = sprites.Sprite.load(self.gpa, index_json[0..json_len], png_bytes[0..png_len]) catch
         return ERR_ARG;
-    if (self.sprite) |*s| s.deinit();
+    if (self.sprite) |s| self.m.retireSprite(s);
     self.sprite = loaded;
-    errdefer loaded.deinit();
     self.m.setAssets(.{ .sprite = &self.sprite.?, .glyph_atlas = if (self.glyph_atlas) |*a| a else null });
-    self.uploaded = .{};
     return OK;
 }
 
@@ -1258,12 +1254,6 @@ export fn charttable_query(
 /// map draws its fills and patterns and silently loses every icon and label.
 fn syncAtlases(self: *Handle) void {
     const g = if (self.g) |*gg| gg else return;
-    if (self.sprite) |*sp| {
-        if (self.sprite_uploaded != sp.generation) {
-            g.uploadSpriteAtlas(sp.rgba, sp.width, sp.height) catch return;
-            self.sprite_uploaded = sp.generation;
-        }
-    }
     if (self.glyph_atlas) |*ga| {
         if (self.glyphs_dirty) {
             const rgba = ga.toRgba(self.gpa) catch return;
@@ -2009,6 +1999,11 @@ const Picture = struct {
         try testing.expectEqual(OK, charttable_snapshot_rgba(self.h, self.px.ptr, self.px.len));
     }
 
+    fn isAt(self: *const Picture, x: usize, y: usize, want: [3]u8) bool {
+        for (self.px[(y * self.w + x) * 4 ..][0..3], want) |g, c| if (@max(g, c) - @min(g, c) > 2) return false;
+        return true;
+    }
+
     /// Each channel within 2 of `want`.
     fn expectAt(self: *const Picture, x: usize, y: usize, want: [3]u8) !void {
         const got = self.px[(y * self.w + x) * 4 ..][0..3];
@@ -2238,6 +2233,77 @@ test "capi: the pattern of a background lies on the whole view, under the other 
         const half = (1 - v[1]) / 2;
         for ([_]f64{ half, half, v[1] }, n) |want, got| try testing.expectApproxEqAbs(want, got, 0.01);
     }
+}
+
+/// A sheet of 64 x 64 px with the sign `buoy` in one of its four corners, in
+/// the color `sign`. The rest of the sheet has the color `rest`.
+fn setSheet(h: *anyopaque, corner: [2]u8, sign: [3]u8, rest: [3]u8) !void {
+    const a = testing.allocator;
+    var px: [64 * 64 * 4]u8 = undefined;
+    for (0..64 * 64) |i| {
+        const in = (i % 64) / 32 == corner[0] and i / 64 / 32 == corner[1];
+        px[i * 4 ..][0..4].* = (if (in) sign else rest) ++ [1]u8{255};
+    }
+    const sheet = try png.encode(a, &px, 64, 64);
+    defer a.free(sheet);
+    const index = try std.fmt.allocPrint(a,
+        \\{{"buoy": {{"x": {d}, "y": {d}, "width": 32, "height": 32, "pixelRatio": 1}}}}
+    , .{ @as(u32, corner[0]) * 32, @as(u32, corner[1]) * 32 });
+    defer a.free(index);
+    try testing.expectEqual(OK, charttable_set_sprite(h, index.ptr, index.len, sheet.ptr, sheet.len));
+}
+
+const sign_layer =
+    \\{"id": "p", "type": "symbol", "source": "s", "source-layer": "p", "layout": {"icon-image": "buoy"}}
+;
+const blue = [3]u8{ 0, 0, 255 };
+
+test "capi: a new sheet of signs never shows with the places of the old one" {
+    var p = try Picture.init(sign_layer, 512, 512, null);
+    defer p.deinit();
+    try setSheet(p.h, .{ 0, 0 }, green, red);
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, green);
+    // Day, then night, and night again before the first one is on the screen.
+    for ([_][2]u8{ .{ 1, 1 }, .{ 0, 1 }, .{ 1, 0 } }) |corner| {
+        try setSheet(p.h, corner, blue, red);
+        try p.draw();
+        if (!p.isAt(128, 256, green)) try p.expectAt(128, 256, blue);
+    }
+    // Each picture has the old sign or the new one, and in the end the new one.
+    var spins: usize = 0;
+    while (spins < 2000 and charttable_idle(p.h) == 0) : (spins += 1) {
+        try p.draw();
+        if (!p.isAt(128, 256, green)) try p.expectAt(128, 256, blue);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try p.draw();
+    try p.expectAt(128, 256, blue);
+}
+
+test "capi: a sheet that grows does not move the signs on the screen" {
+    var p = try Picture.init(sign_layer, 512, 512, null);
+    defer p.deinit();
+    try setSheet(p.h, .{ 0, 1 }, green, red);
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, green);
+    // One more image makes the sheet higher, so each place in it moves as a
+    // share of the height.
+    const more: [40 * 40 * 4]u8 = @splat(255);
+    try testing.expectEqual(OK, charttable_add_image(p.h, "more", &more, 40, 40, 1));
+    try p.draw();
+    try p.expectAt(128, 256, green);
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, green);
+    // An image with the name of a sign takes its place.
+    const other: [40 * 40 * 4]u8 = @bitCast(@as([40 * 40][4]u8, @splat(blue ++ [1]u8{255})));
+    try testing.expectEqual(OK, charttable_add_image(p.h, "buoy", &other, 40, 40, 1));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, blue);
 }
 
 test "capi: a layout property waits for the build" {
