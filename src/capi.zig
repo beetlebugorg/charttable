@@ -2316,6 +2316,27 @@ test "capi: a sheet that grows does not move the signs on the screen" {
     try p.expectAt(128, 256, blue);
 }
 
+test "capi: an image that fits beside the last one comes to the texture" {
+    var p = try Picture.init(sign_layer, 512, 512, null);
+    defer p.deinit();
+    try setSheet(p.h, .{ 0, 0 }, green, red);
+    // The first image makes the sheet higher, and the next ones fit beside it.
+    const first: [40 * 8 * 4]u8 = @splat(255);
+    try testing.expectEqual(OK, charttable_add_image(p.h, "first", &first, 8, 40, 1));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 256, green);
+    for ([_][3]u8{ blue, red }) |color| {
+        const height = handle(p.h).?.sprite.?.height;
+        const sign: [16 * 16 * 4]u8 = @bitCast(@as([16 * 16][4]u8, @splat(color ++ [1]u8{255})));
+        try testing.expectEqual(OK, charttable_add_image(p.h, "buoy", &sign, 16, 16, 1));
+        try p.settle();
+        try p.draw();
+        try p.expectAt(128, 256, color);
+        try testing.expectEqual(height, handle(p.h).?.sprite.?.height);
+    }
+}
+
 test "capi: a layout property waits for the build" {
     const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
     defer charttable_close(h);
