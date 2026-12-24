@@ -472,6 +472,11 @@ const Slot = struct {
     retry_ms: f64 = std.math.inf(f64),
     fails: u5 = 0,
     asking: bool = false,
+    /// `Cache.epochs` of the source that gave this answer.
+    epoch: u32 = 0,
+    /// The source has changed since. The slot keeps its answer until the next
+    /// one is here.
+    stale: bool = false,
 };
 
 const Result = struct {
@@ -513,6 +518,9 @@ pub const Cache = struct {
     /// Owner-thread only.
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     resident: usize = 0,
+    /// Pictures that a new answer took the place of. A scene borrows the pixels
+    /// of its raster tiles, so they stay until `freeRetired`.
+    retired: std.ArrayListUnmanaged(*std.heap.ArenaAllocator) = .empty,
     ticks: u64 = 0,
     /// The clock of the host, as `advance` counts it.
     now_ms: f64 = 0,
@@ -552,6 +560,8 @@ pub const Cache = struct {
         var it = self.slots.valueIterator();
         while (it.next()) |s| self.freeSlot(s);
         self.slots.deinit(self.gpa);
+        self.freeRetired();
+        self.retired.deinit(self.gpa);
         self.sources.deinit(self.gpa);
         self.* = undefined;
     }
@@ -564,6 +574,16 @@ pub const Cache = struct {
         if (s.payload == .vector) self.gpa.destroy(s.payload.vector);
         s.arena = null;
         s.payload = .none;
+    }
+
+    /// Free the pictures that a new answer took the place of. Call it when no
+    /// scene from before that answer is left.
+    pub fn freeRetired(self: *Cache) void {
+        for (self.retired.items) |ar| {
+            ar.deinit();
+            self.gpa.destroy(ar);
+        }
+        self.retired.clearRetainingCapacity();
     }
 
     fn freeResult(self: *Cache, r: Result) void {
@@ -626,6 +646,39 @@ pub const Cache = struct {
         self.sources.items[i] = src;
     }
 
+    /// Other tiles behind the same source, such as one more chart in a library.
+    /// Each tile is asked for again when a view wants it, also one that the
+    /// source did not have. Until the new answer is here, the old one stays, so
+    /// the picture does not blink.
+    pub fn refreshSource(self: *Cache, i: usize, src: Source) void {
+        self.replaceSource(i, src);
+        self.dropRequests(i);
+        var it = self.slots.iterator();
+        while (it.next()) |kv| {
+            if (@as(Key, @bitCast(kv.key_ptr.*)).source != i) continue;
+            const s = kv.value_ptr;
+            s.stale = true;
+            s.asking = false;
+            s.retry_ms = 0;
+            s.fails = 0;
+        }
+        self.generation += 1;
+    }
+
+    /// True while the view waits for the tile: the first answer, or a new one
+    /// after `refreshSource`.
+    pub fn isPending(self: *const Cache, key: Key) bool {
+        const s = self.slots.getPtr(key.pack()) orelse return true;
+        return s.state == .loading or s.stale;
+    }
+
+    /// Changes when the tile has an answer from a source that was refreshed.
+    /// Geometry built from the tile is good for one value. Null: no slot.
+    pub fn tileEpoch(self: *const Cache, key: Key) ?u32 {
+        const s = self.slots.getPtr(key.pack()) orelse return null;
+        return s.epoch;
+    }
+
     /// Take a source away. Its tiles go, a tile on its way is dropped when it
     /// lands, and the next `addSource` gets its place.
     pub fn removeSource(self: *Cache, i: usize) void {
@@ -645,24 +698,27 @@ pub const Cache = struct {
         return .empty;
     }
 
+    /// Drop the requests of a source, and each answer that is on its way.
+    fn dropRequests(self: *Cache, i: usize) void {
+        self.mu.lock();
+        defer self.mu.unlock();
+        self.epochs[i] +%= 1;
+        var n: usize = 0;
+        for (self.reqs.items) |k| {
+            if (@as(Key, @bitCast(k)).source == i) continue;
+            self.reqs.items[n] = k;
+            n += 1;
+        }
+        self.reqs.shrinkRetainingCapacity(n);
+    }
+
     fn forget(self: *Cache, i: usize) void {
         const of = struct {
             fn source(k: u64) usize {
                 return @as(Key, @bitCast(k)).source;
             }
         }.source;
-        {
-            self.mu.lock();
-            defer self.mu.unlock();
-            self.epochs[i] +%= 1;
-            var n: usize = 0;
-            for (self.reqs.items) |k| {
-                if (of(k) == i) continue;
-                self.reqs.items[n] = k;
-                n += 1;
-            }
-            self.reqs.shrinkRetainingCapacity(n);
-        }
+        self.dropRequests(i);
         // Removing invalidates the iterator, so each pass takes one.
         while (true) {
             var it = self.slots.keyIterator();
@@ -763,14 +819,28 @@ pub const Cache = struct {
                 continue;
             }
             s.asking = false;
+            if (s.payload == .raster and !r.lost) {
+                self.retired.ensureUnusedCapacity(self.gpa, 1) catch {
+                    // The old picture stays, and `want` asks again.
+                    self.freeResult(r);
+                    continue;
+                };
+            }
+            s.stale = false;
             if (r.lost) {
                 const wait = retry_first_ms * @as(f64, @floatFromInt(@as(u32, 1) << s.fails));
                 s.retry_ms = self.now_ms + @min(wait, retry_most_ms);
                 if (wait < retry_most_ms) s.fails += 1;
-                if (s.state == .failed) continue; // The view has this answer.
+                // The view has this answer, or the one from before a refresh.
+                if (s.state != .loading) continue;
             } else {
                 s.retry_ms = std.math.inf(f64);
                 s.fails = 0;
+            }
+            self.resident -|= s.bytes;
+            if (s.payload == .raster) {
+                if (s.arena) |ar| self.retired.appendAssumeCapacity(ar);
+                s.arena = null;
             }
             self.freeSlot(s);
             s.state = r.state;
@@ -778,6 +848,7 @@ pub const Cache = struct {
             s.arena = r.arena;
             s.bytes = r.bytes;
             s.used = self.ticks;
+            s.epoch = r.epoch;
             self.resident += r.bytes;
             landed = true;
         }
@@ -1361,4 +1432,104 @@ test "Encoding follows the source's spec hint" {
     try testing.expectEqual(Encoding.mvt, Encoding.parse("mvt"));
     try testing.expectEqual(Encoding.mlt, Encoding.parse("mlt"));
     try testing.expectEqual(Encoding.mvt, Encoding.parse("something else"));
+}
+
+test "cache: a refreshed source is asked again, and the old answer stays until then" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const bytes = try emptyLayerTile(arena.allocator(), "areas");
+    var old = FakeSource{};
+    defer old.tiles.deinit(a);
+    try old.tiles.put(a, coord.zxyToTileId(3, 4, 2), bytes);
+    var next = FakeSource{ .fail = .init(true) };
+    defer next.tiles.deinit(a);
+    try next.tiles.put(a, coord.zxyToTileId(3, 4, 2), bytes);
+    try next.tiles.put(a, coord.zxyToTileId(3, 0, 0), bytes);
+
+    var cache = Cache.init(a, .{ .workers = 1 });
+    defer cache.deinit();
+    const si = try cache.addSource(old.source());
+    const here = Key.of(si, .{ .z = 3, .x = 4, .y = 2 });
+    const gone = Key.of(si, .{ .z = 3, .x = 0, .y = 0 });
+    const both = [_]Key{ here, gone };
+    const Wait = struct {
+        fn answered(c: *Cache, keys: []const Key) !void {
+            for (0..2000) |_| {
+                _ = c.tick();
+                var left: usize = 0;
+                for (keys) |k| {
+                    _ = c.want(k);
+                    if (c.isPending(k)) left += 1;
+                }
+                if (left == 0) return;
+                sleepMs(1);
+            }
+            return error.NoAnswer;
+        }
+    };
+    try Wait.answered(&cache, &both);
+    try testing.expectEqual(State.empty, cache.state(gone).?);
+    const held = cache.residentBytes();
+    const epoch = cache.tileEpoch(here).?;
+
+    // The new source fails at first: the view keeps what it has.
+    cache.refreshSource(si, next.source());
+    try testing.expect(cache.isPending(here) and cache.isPending(gone));
+    try testing.expect(cache.get(here) != null);
+    try Wait.answered(&cache, &both);
+    try testing.expect(cache.get(here) != null);
+    try testing.expectEqual(State.empty, cache.state(gone).?);
+    try testing.expectEqual(epoch, cache.tileEpoch(here).?);
+
+    // And it is asked again after the wait.
+    next.fail.store(false, .monotonic);
+    cache.advance(retry_first_ms);
+    for (0..2000) |_| {
+        _ = cache.want(here);
+        _ = cache.want(gone);
+        _ = cache.tick();
+        if (cache.state(gone).? == .ready and cache.tileEpoch(here).? != epoch) break;
+        sleepMs(1);
+    }
+    try testing.expectEqual(State.ready, cache.state(gone).?);
+    try testing.expect(cache.tileEpoch(here).? != epoch);
+    try testing.expectEqual(held * 2, cache.residentBytes());
+}
+
+test "cache: the pixels of a refreshed picture stay until the scene lets them go" {
+    const a = testing.allocator;
+    const Picture = struct {
+        fn fetch(_: ?*anyopaque, gpa: Allocator, _: coord.TileId) Fetch {
+            return .{ .bytes = gpa.dupe(u8, "picture") catch return .failed };
+        }
+        fn decode(_: ?*anyopaque, gpa: Allocator, _: []const u8) ?Image {
+            const px = gpa.dupe(u8, &.{ 1, 2, 3, 255 }) catch return null;
+            return .{ .w = 1, .h = 1, .rgba = px };
+        }
+    };
+    var cache = Cache.init(a, .{ .workers = 1 });
+    defer cache.deinit();
+    try cache.setDecoder(.{ .ptr = null, .decode = Picture.decode });
+    const src = Source{ .fetch = Picture.fetch, .kind = .raster };
+    const si = try cache.addSource(src);
+    const key = Key.of(si, .{ .z = 3, .x = 4, .y = 2 });
+    var old: []const u8 = &.{};
+    for (0..2) |round| {
+        for (0..2000) |_| {
+            _ = cache.want(key);
+            _ = cache.tick();
+            if (!cache.isPending(key)) break;
+            sleepMs(1);
+        }
+        const now = cache.getRaster(key).?.rgba;
+        if (round == 1) try testing.expect(now.ptr != old.ptr);
+        old = if (round == 0) now else old;
+        if (round == 0) cache.refreshSource(si, src);
+    }
+    // The testing allocator would fail this read on memory that is gone.
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, old);
+    try testing.expectEqual(@as(usize, 1), cache.retired.items.len);
+    cache.freeRetired();
+    try testing.expectEqual(@as(usize, 0), cache.retired.items.len);
 }

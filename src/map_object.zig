@@ -156,6 +156,8 @@ const Bucket = struct {
     built: map.Built,
     style_generation: u64,
     zoom: f64,
+    /// `Cache.tileEpoch` of the tile.
+    epoch: ?u32,
 };
 
 /// Everything a drawn frame depended on: the camera AND which scene it drew.
@@ -295,6 +297,8 @@ pub const Map = struct {
     /// Tiles the last build used, so a tick can tell a tile LANDING from a
     /// mere camera move.
     resident: std.ArrayListUnmanaged(u64) = .empty,
+    /// `epochsOf` the resident tiles when the scene was built.
+    resident_epochs: u64 = 0,
     /// Cached per-tile geometry, keyed by cache key. Each entry owns its
     /// arena and remembers the style generation it was built for.
     buckets: std.AutoHashMapUnmanaged(u64, Bucket) = .empty,
@@ -434,7 +438,8 @@ pub const Map = struct {
 
     /// Point a style source name at a place tiles come from. Returns the
     /// cache's source index. Re-binding a name replaces it and keeps the
-    /// tiles. When the new place has other tiles, call `unbindSource` first.
+    /// tiles. When the new place has other tiles, call `refreshSource`, or
+    /// `unbindSource` first when the old picture must go at once.
     pub fn bindSource(self: *Map, name: []const u8, src: caches.Source) !usize {
         self.waitForBuild(); // the worker reads cache.sources
         for (self.bound.items) |*b| {
@@ -450,6 +455,16 @@ pub const Map = struct {
         try self.bound.append(self.gpa, .{ .name = owned, .index = idx });
         self.dirty = true;
         return idx;
+    }
+
+    /// Bind a name again to a source that has other tiles now, such as a
+    /// library with one more chart. Each tile is asked for again. The picture
+    /// stays until the new tiles are here.
+    pub fn refreshSource(self: *Map, name: []const u8, src: caches.Source) !usize {
+        const i = try self.bindSource(name, src);
+        self.cache.refreshSource(i, src);
+        self.supply_wait = 0;
+        return i;
     }
 
     /// Take a source away with its tiles. A Map holds `caches.max_sources`, and
@@ -869,11 +884,9 @@ pub const Map = struct {
     pub fn pendingWanted(self: *const Map) usize {
         var n: usize = 0;
         for (self.wanted.items) |k| {
-            const st = self.cache.state(@bitCast(k)) orelse {
-                n += 1; // never asked, or parked and dropped: still outstanding
-                continue;
-            };
-            if (st == .loading) n += 1;
+            // A tile with no slot was never asked, or it was parked and
+            // dropped. It is still outstanding.
+            if (self.cache.isPending(@bitCast(k))) n += 1;
         }
         return n;
     }
@@ -1366,7 +1379,12 @@ pub const Map = struct {
     /// was going to be a cache hit.
     fn bucketReady(self: *const Map, key: caches.Key, zoom: f64) bool {
         const b = self.buckets.getPtr(key.pack()) orelse return false;
-        return b.style_generation == self.style_generation and b.zoom == zoom;
+        return self.bucketFits(b, key, zoom);
+    }
+
+    fn bucketFits(self: *const Map, b: *const Bucket, key: caches.Key, zoom: f64) bool {
+        return b.style_generation == self.style_generation and b.zoom == zoom and
+            b.epoch == self.cache.tileEpoch(key);
     }
 
     /// The cached geometry for one tile, building it if the cache has none
@@ -1380,7 +1398,7 @@ pub const Map = struct {
     ) !?*Bucket {
         const k = key.pack();
         if (self.buckets.getPtr(k)) |b| {
-            if (b.style_generation == self.style_generation and b.zoom == zoom) {
+            if (self.bucketFits(b, key, zoom)) {
                 self.tiles_reused += 1;
                 return b;
             }
@@ -1408,6 +1426,7 @@ pub const Map = struct {
             .built = built,
             .style_generation = self.style_generation,
             .zoom = zoom,
+            .epoch = self.cache.tileEpoch(key),
         });
         self.tiles_built += 1;
         return self.buckets.getPtr(k);
@@ -1437,7 +1456,18 @@ pub const Map = struct {
         for (have, self.resident.items) |a, b| {
             if (a != b) return false;
         }
-        return true;
+        return self.epochsOf(have) == self.resident_epochs;
+    }
+
+    /// One number for the answers behind these tiles. It changes when a tile
+    /// gets a new answer after `refreshSource`.
+    fn epochsOf(self: *const Map, keys: []const u64) u64 {
+        var h = std.hash.Wyhash.init(0);
+        for (keys) |k| {
+            const epoch: u32 = self.cache.tileEpoch(@bitCast(k)) orelse 0;
+            h.update(std.mem.asBytes(&epoch));
+        }
+        return h.final();
     }
 
     /// The tiles covering the overscanned viewport, per bound source, at the
@@ -1937,6 +1967,8 @@ pub const Map = struct {
             return;
         }
         self.built = st.built;
+        // No tile lands during a build, so this scene has none of these.
+        self.cache.freeRetired();
         self.source_gone = false;
         self.live = st.arena;
         self.scene_generation += 1;
@@ -1961,6 +1993,7 @@ pub const Map = struct {
         self.scene_tiles = st.scene_tiles;
         self.resident.clearRetainingCapacity();
         try self.resident.appendSlice(self.gpa, have);
+        self.resident_epochs = self.epochsOf(have);
         self.evictBuckets(self.wanted.items);
         self.recordCoverage(st.origin, st.zoom);
         // Pair the staged GPU copy with the generation it is for, freeing
@@ -2159,6 +2192,124 @@ test "Map: a source that goes takes its tiles, and the next one of its name has 
     try testing.expect(m.scene().?.ranges.len > 0);
     try testing.expect(next.asked.load(.monotonic) >= 4);
     try testing.expectEqual(asked, stub.asked.load(.monotonic));
+}
+
+test "Map: a source with one more chart fills an empty place, and the picture never blinks" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const bytes = try stubTileBytes(arena.allocator());
+    // The tiles west of the center are there from the start. The ones east of
+    // it come with the next chart, and slowly.
+    const Library = struct {
+        bytes: []const u8,
+        split: u32,
+        whole: std.atomic.Value(bool) = .init(false),
+        slow: std.atomic.Value(bool) = .init(false),
+
+        fn fetch(ptr: ?*anyopaque, gpa: Allocator, id: coord.TileId) caches.Fetch {
+            const self: *@This() = @ptrCast(@alignCast(ptr.?));
+            if (self.slow.load(.monotonic)) return .not_ready;
+            if (id.x >= self.split and !self.whole.load(.monotonic)) return .empty;
+            return .{ .bytes = gpa.dupe(u8, self.bytes) catch return .failed };
+        }
+    };
+    const world = coord.lonLatToWorld(-76.4767, 38.9763);
+    var lib = Library{ .bytes = bytes, .split = @intFromFloat(world[0] * 16384.0) };
+    const src = caches.Source{ .ptr = &lib, .fetch = Library.fetch, .encoding = .mvt, .maxzoom = 14 };
+
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", src);
+    m.setViewport(512, 512);
+    m.setView(-76.4767, 38.9763, 14);
+    try settle(&m);
+    const before = m.resident.items.len;
+    try testing.expect(before > 0 and before < m.wanted.items.len);
+    const drawn = m.scene().?.indices.len;
+
+    // Another way to the same tiles keeps each "no tile".
+    lib.whole.store(true, .monotonic);
+    _ = try m.bindSource("chart", src);
+    try settle(&m);
+    try testing.expectEqual(before, m.resident.items.len);
+
+    lib.slow.store(true, .monotonic);
+    _ = try m.refreshSource("chart", src);
+    // Longer than the wait for tiles.
+    for (0..SUPPLY_WAIT * 3) |_| {
+        _ = try m.update();
+        try testing.expect(m.scene().?.indices.len >= drawn);
+    }
+    try testing.expect(!m.idle());
+    lib.slow.store(false, .monotonic);
+    var spins: usize = 0;
+    while (spins < 2000 and !m.idle()) : (spins += 1) {
+        _ = try m.update();
+        try testing.expect(m.scene().?.indices.len >= drawn);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expect(m.idle());
+    try testing.expectEqual(m.wanted.items.len, m.resident.items.len);
+    try testing.expect(m.scene().?.indices.len > drawn);
+}
+
+test "Map: a tile that changes in its place comes into the scene, also when it is late" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    // At first each tile is there and draws nothing: one layer, no features.
+    const bare = [_]u8{ 3 << 3 | 2, 12, 15 << 3 | 0, 2, 1 << 3 | 2, 5, 'a', 'r', 'e', 'a', 's', 5 << 3 | 0, 0x80, 0x20 };
+    const world = coord.lonLatToWorld(-76.4767, 38.9763);
+    const Chart = struct {
+        full: []const u8,
+        x: u32,
+        y: u32,
+        next: std.atomic.Value(bool) = .init(false),
+        /// The tile in the middle of the view is not ready.
+        late: std.atomic.Value(bool) = .init(true),
+
+        fn fetch(ptr: ?*anyopaque, gpa: Allocator, id: coord.TileId) caches.Fetch {
+            const self: *@This() = @ptrCast(@alignCast(ptr.?));
+            const next = self.next.load(.monotonic);
+            if (next and id.x == self.x and id.y == self.y and self.late.load(.monotonic)) return .not_ready;
+            return .{ .bytes = gpa.dupe(u8, if (next) self.full else &bare) catch return .failed };
+        }
+    };
+    var chart = Chart{
+        .full = try stubTileBytes(arena.allocator()),
+        .x = @intFromFloat(world[0] * 16384.0),
+        .y = @intFromFloat(world[1] * 16384.0),
+    };
+    const src = caches.Source{ .ptr = &chart, .fetch = Chart.fetch, .encoding = .mvt, .maxzoom = 14 };
+
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", src);
+    m.setViewport(512, 512);
+    m.setView(-76.4767, 38.9763, 14);
+    try settle(&m);
+    const tiles = m.resident.items.len;
+    try testing.expect(tiles > 1);
+    try testing.expectEqual(@as(usize, 0), m.scene().?.indices.len);
+
+    chart.next.store(true, .monotonic);
+    _ = try m.refreshSource("chart", src);
+    // After the wait for tiles, the scene has all but the late one.
+    var spins: usize = 0;
+    while (spins < 2000 and m.scene().?.indices.len == 0) : (spins += 1) {
+        _ = try m.update();
+        @import("util/lock.zig").sleepMs(1);
+    }
+    const most = m.scene().?.indices.len;
+    try testing.expect(most > 0);
+
+    chart.late.store(false, .monotonic);
+    try settle(&m);
+    try testing.expectEqual(tiles, m.resident.items.len);
+    try testing.expectEqual(most / (tiles - 1) * tiles, m.scene().?.indices.len);
 }
 
 test "Map: tiles load, the scene builds once, and idle settles true" {
