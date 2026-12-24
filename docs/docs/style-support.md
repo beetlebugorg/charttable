@@ -174,7 +174,8 @@ These rules of the text differ from the spec, and give no diagnostic:
 | Property | Support | Feature |
 |---|---|---|
 | `raster-opacity` | No effect | No |
-| `raster-brightness-max`, `raster-brightness-min`, `raster-contrast`, `raster-fade-duration`, `raster-hue-rotate`, `raster-resampling`, `raster-saturation` | Skipped | |
+| `raster-brightness-max` | Yes | No |
+| `raster-brightness-min`, `raster-contrast`, `raster-fade-duration`, `raster-hue-rotate`, `raster-resampling`, `raster-saturation` | Skipped | |
 
 ### Hillshade and color relief
 
