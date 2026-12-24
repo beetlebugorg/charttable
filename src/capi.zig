@@ -2182,6 +2182,28 @@ test "capi: the missing-image callback gets the names in a map with no image" {
     try testing.expect(seen[0] and seen[1]);
 }
 
+test "capi: a pattern moves with the map, also over a new build" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-pattern": "dots"}}
+    , 256, 256, .{ .lon = -90, .lat = 40, .zoom = 3 });
+    defer p.deinit();
+    // One red pixel in each cell.
+    var cell: [16 * 16 * 4]u8 = @splat(0);
+    cell[0..4].* = .{ 255, 0, 0, 255 };
+    try testing.expectEqual(OK, charttable_add_image(p.h, "dots", &cell, 16, 16, 1.0));
+    var first: [2]usize = undefined;
+    for (0..12) |step| {
+        try p.settle();
+        try p.draw();
+        const at = for (0..256 * 256) |i| {
+            if (std.meta.eql(p.px[i * 4 ..][0..3].*, red)) break [2]usize{ i % 16, i / 256 };
+        } else return error.NoPattern;
+        if (step == 0) first = at;
+        try testing.expectEqual([2]usize{ (first[0] + step * 21) % 16, (first[1] + step * 3) % 16 }, at);
+        charttable_pan(p.h, 21, 3);
+    }
+}
+
 test "capi: a layout property waits for the build" {
     const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
     defer charttable_close(h);

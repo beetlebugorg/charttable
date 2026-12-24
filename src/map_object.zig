@@ -247,6 +247,10 @@ pub const Map = struct {
     /// Coverage of the scene as built, in world units around its origin.
     cov_origin: cameras.Vec2 = .{ .x = 0, .y = 0 },
     cov_zoom: f64 = 0,
+    /// From `cov_origin` to the place where the pattern cells start, in
+    /// reference px on the screen. Each build has a new origin, and this keeps
+    /// the patterns where they were.
+    pattern_shift: cameras.Vec2 = .{ .x = 0, .y = 0 },
     cov_hw: f64 = 0,
     cov_hh: f64 = 0,
     has_coverage: bool = false,
@@ -1249,7 +1253,7 @@ pub const Map = struct {
             .rot_sin = rs[0],
             .rot_cos = rs[1],
             .color = .{ 0, 0, 0, 0 },
-            .anchor_px = .{ @floatCast(anchor.x), @floatCast(anchor.y) },
+            .anchor_px = .{ @floatCast(anchor.x + self.pattern_shift.x), @floatCast(anchor.y + self.pattern_shift.y) },
             .cell_px = .{ 1, 1 },
         };
     }
@@ -1977,6 +1981,17 @@ pub const Map = struct {
         // describing its coverage with the current zoom is how the extents
         // and the tile level come apart.
         const he = self.extentsAt(zoom);
+        if (self.has_coverage) {
+            const old = self.cam.worldToScreen(self.cov_origin);
+            const new = self.cam.worldToScreen(origin);
+            self.pattern_shift.x += old.x - new.x;
+            self.pattern_shift.y += old.y - new.y;
+            // The shaders have 32 bits, and a pattern far from its start gets
+            // rough. One new start in this many px shows to nobody.
+            const far = 65536;
+            if (@abs(self.pattern_shift.x) > far or @abs(self.pattern_shift.y) > far)
+                self.pattern_shift = .{ .x = 0, .y = 0 };
+        }
         self.cov_origin = origin;
         self.cov_zoom = zoom;
         self.cov_hw = he.x;
