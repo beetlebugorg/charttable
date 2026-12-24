@@ -114,6 +114,15 @@ pub const Image = struct {
     rgba: []const u8,
 };
 
+/// A decoder of the host for the raster tiles that charttable cannot read,
+/// such as JPEG. `decode` runs on the worker threads, on several at the same
+/// time. It allocates the pixels from `arena`, and gives null for a picture
+/// that it cannot read. `ptr` must live until `Cache.deinit`.
+pub const Decoder = struct {
+    ptr: ?*anyopaque = null,
+    decode: *const fn (ptr: ?*anyopaque, arena: Allocator, bytes: []const u8) ?Image,
+};
+
 /// What a resident slot holds.
 pub const Payload = union(enum) {
     none,
@@ -492,6 +501,9 @@ pub const Cache = struct {
     gpa: Allocator,
     opts: Options,
     sources: std.ArrayListUnmanaged(Source) = .empty,
+    /// The workers read it with no lock: `setDecoder` refuses a change after
+    /// the first source, and no worker runs before that.
+    decoder: ?Decoder = null,
     /// Owner-thread only.
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     resident: usize = 0,
@@ -549,6 +561,14 @@ pub const Cache = struct {
             self.gpa.destroy(ar);
         }
         if (r.payload == .vector) self.gpa.destroy(r.payload.vector);
+    }
+
+    /// Set the decoder for the pictures that charttable cannot read. It must
+    /// come before the first source, so that no worker sees it change and no
+    /// tile failed for the lack of it.
+    pub fn setDecoder(self: *Cache, decoder: ?Decoder) error{HasSources}!void {
+        if (self.sources.items.len > 0) return error.HasSources;
+        self.decoder = decoder;
     }
 
     pub fn addSource(self: *Cache, src: Source) error{ OutOfMemory, TooManySources }!usize {
@@ -820,24 +840,13 @@ pub const Cache = struct {
             .bytes => {},
         }
         if (src.kind == .raster) {
-            // PNG is decoded here; WebP goes to libwebp when the build has
-            // it. Elevation tiles in particular are usually WebP.
-            const img: png.Image = if (webp.looksLikeWebp(got.bytes)) blk: {
-                const wi = webp.decode(a, got.bytes) catch
-                    return .{ .key = k, .state = .failed };
-                break :blk .{ .w = wi.w, .h = wi.h, .rgba = wi.rgba };
-            } else if (libpng.have) blk: {
-                // Measured about 1.6x our own reader on a real palette tile,
-                // and it reads the shapes ours declines.
-                const pi = libpng.decode(a, got.bytes) catch
-                    return .{ .key = k, .state = .failed };
-                break :blk .{ .w = pi.w, .h = pi.h, .rgba = pi.rgba };
-            } else png.read(a, got.bytes) catch return .{ .key = k, .state = .failed };
+            const img = self.decodeImage(a, got.bytes) orelse
+                return .{ .key = k, .state = .failed };
             keep = true;
             return .{
                 .key = k,
                 .state = .ready,
-                .payload = .{ .raster = .{ .w = img.w, .h = img.h, .rgba = img.rgba } },
+                .payload = .{ .raster = img },
                 .arena = ar,
                 .bytes = ar.queryCapacity(),
             };
@@ -861,6 +870,34 @@ pub const Cache = struct {
             .arena = ar,
             .bytes = ar.queryCapacity(),
         };
+    }
+
+    /// The picture of a raster tile. PNG and WebP are decoded here. The
+    /// decoder of the host gets each other kind, and the pictures that this
+    /// build declines. It does not get a damaged PNG or WebP.
+    fn decodeImage(self: *const Cache, a: Allocator, bytes: []const u8) ?Image {
+        if (webp.looksLikeWebp(bytes)) {
+            // Elevation tiles in particular are usually WebP.
+            if (webp.decode(a, bytes)) |i| {
+                return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
+            } else |e| if (e != error.Unsupported) return null;
+        } else if (png.looksLikePng(bytes)) {
+            if (libpng.have) {
+                // Measured about 1.6x our own reader on a real palette tile,
+                // and it reads the shapes ours declines.
+                const i = libpng.decode(a, bytes) catch return null;
+                return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
+            }
+            if (png.read(a, bytes)) |i| {
+                return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
+            } else |e| if (e != error.Unsupported) return null;
+        }
+        const d = self.decoder orelse return null;
+        const img = d.decode(d.ptr, a, bytes) orelse return null;
+        // The upload reads w * h * 4 bytes, whatever the decoder gave.
+        if (img.w == 0 or img.h == 0 or img.w > png.max_dim or img.h > png.max_dim) return null;
+        if (img.rgba.len != @as(usize, img.w) * img.h * 4) return null;
+        return img;
     }
 };
 
@@ -1075,6 +1112,68 @@ test "cache: a damaged entry of an archive in a library is a failure, not an emp
     archive[reader.header.tile_data_offset] = 0; // The first byte of the gzip mark.
     try testing.expect(src.fetch(src.ptr, arena.allocator(), .{ .z = 1, .x = 0, .y = 0 }) == .failed);
     try testing.expect(src.fetch(src.ptr, arena.allocator(), .{ .z = 1, .x = 1, .y = 1 }) == .empty);
+}
+
+/// Reads a picture of its own: the first bytes of a JPEG, then the width and
+/// the height divided by 256. A cut one has no size.
+const FakeDecoder = struct {
+    calls: std.atomic.Value(u32) = .init(0),
+    lie: bool = false,
+
+    fn decode(ptr: ?*anyopaque, arena: Allocator, bytes: []const u8) ?Image {
+        const self: *FakeDecoder = @ptrCast(@alignCast(ptr.?));
+        _ = self.calls.fetchAdd(1, .monotonic);
+        if (bytes.len != 5 or !std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return null;
+        const w = @as(u32, bytes[3]) * 256;
+        const h = @as(u32, bytes[4]) * 256;
+        const px = arena.alloc(u8, w * h * 4) catch return null;
+        @memset(px, 0x40);
+        return .{ .w = w, .h = h, .rgba = if (self.lie) px[0..px.len -| 1] else px };
+    }
+};
+
+test "cache: the decoder of the host reads the pictures that charttable does not" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const good_png = try png.encode(arena.allocator(), &.{ 1, 2, 3, 255 }, 1, 1);
+    const Case = struct { bytes: []const u8, size: u32, asks: u32 };
+    const cases = [_]Case{
+        .{ .bytes = "\xff\xd8\xff\x01\x01", .size = 256, .asks = 1 },
+        .{ .bytes = "\xff\xd8\xff\x02\x02", .size = 512, .asks = 1 },
+        .{ .bytes = "\xff\xd8\xff\x02", .size = 0, .asks = 1 }, // cut
+        .{ .bytes = "\xff\xd8\xff\x00\x00", .size = 0, .asks = 1 }, // no pixels
+        .{ .bytes = "<html>", .size = 0, .asks = 1 },
+        .{ .bytes = good_png, .size = 1, .asks = 0 },
+        .{ .bytes = good_png[0 .. good_png.len / 2], .size = 0, .asks = 0 }, // a damaged PNG
+    };
+    for ([_]?FakeDecoder{ .{}, .{ .lie = true }, null }) |maybe| {
+        for (cases) |c| {
+            var fake = FakeSource{};
+            defer fake.tiles.deinit(a);
+            try fake.tiles.put(a, coord.zxyToTileId(3, 4, 2), c.bytes);
+            var cache = Cache.init(a, .{ .workers = 1 });
+            defer cache.deinit();
+            var decoder = maybe orelse FakeDecoder{};
+            if (maybe != null) try cache.setDecoder(.{ .ptr = &decoder, .decode = FakeDecoder.decode });
+            var src = fake.source();
+            src.kind = .raster;
+            const key = Key.of(try cache.addSource(src), .{ .z = 3, .x = 4, .y = 2 });
+            _ = cache.want(key);
+            const Pred = struct {
+                fn done(cc: *Cache) bool {
+                    return cc.pending() == 0;
+                }
+            };
+            try testing.expect(settle(&cache, Pred.done));
+            // charttable reads the PNG itself in each of the three rounds.
+            const reads = c.size > 0 and (c.asks == 0 or (maybe != null and !maybe.?.lie));
+            try testing.expectEqual(if (reads) State.ready else State.failed, cache.state(key).?);
+            if (reads) try testing.expectEqual(c.size, cache.getRaster(key).?.w);
+            try testing.expectEqual(if (maybe == null) 0 else c.asks, decoder.calls.load(.monotonic));
+            try testing.expectError(error.HasSources, cache.setDecoder(null));
+        }
+    }
 }
 
 test "cache: eviction drops the least recently wanted and keeps this tick's" {

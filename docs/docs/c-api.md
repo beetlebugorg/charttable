@@ -116,7 +116,7 @@ A struct has no size field and no version field, so compile your program with th
 
 | Field | Type | Meaning |
 |---|---|---|
-| `kind` | `uint32_t` | 0 for vector tiles, 1 for raster tiles (PNG or WebP). |
+| `kind` | `uint32_t` | 0 for vector tiles, 1 for raster tiles (PNG or WebP, or a format that `charttable_set_tile_decoder` reads). |
 | `encoding` | `uint32_t` | The format of a vector tile: 0 for MVT, 1 for MLT. |
 | `minzoom` | `uint32_t` | The lowest zoom with tiles. |
 | `maxzoom` | `uint32_t` | The highest zoom with tiles, at most 22. |
@@ -142,9 +142,12 @@ A struct has no size field and no version field, so compile your program with th
 |---|---|---|
 | `charttable_resource_fn` | `req_id`, `source`, `z`, `x`, `y`, `user` | [`charttable_set_resource_provider`](https://beetlebug.org/charttable/reference/charttable_set_resource_provider/) |
 | `charttable_missing_image_fn` | `name`, `user` | [`charttable_set_missing_image_callback`](https://beetlebug.org/charttable/reference/charttable_set_missing_image_callback/) |
+| `charttable_tile_decode_fn` | `bytes`, `len`, `out`, `user` | [`charttable_set_tile_decoder`](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/) |
 | `charttable_gles_get_proc` | `name`, `user` | The struct `charttable_gles_context` |
 
 A string argument is valid only during the callback. `charttable_gles_get_proc` gives the address of the GL function `name`, or NULL.
+
+`charttable_tile_decode_fn` runs on the worker threads, on several at the same time, and must call no function with a charttable handle. Its argument `out` is a `charttable_tile_image`, a struct that charttable owns. Only [`charttable_tile_pixels`](https://beetlebug.org/charttable/reference/charttable_tile_pixels/) takes it.
 
 ## Surface kinds
 

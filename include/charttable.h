@@ -234,7 +234,8 @@ int charttable_add_source_provided(charttable *, const char *name);
  * has a source of this name, its type, encoding and maxzoom replace the values
  * here. A zeroed struct has maxzoom 0: pass NULL for the default. */
 typedef struct {
-    uint32_t kind;     /* 0 vector, 1 raster (PNG or WebP bytes) */
+    uint32_t kind;     /* 0 vector, 1 raster (PNG or WebP bytes, or
+                        * what charttable_set_tile_decoder reads) */
     uint32_t encoding; /* 0 MVT, 1 MLT */
     uint32_t minzoom, maxzoom;
 } charttable_provided_opts;
@@ -253,6 +254,34 @@ int charttable_add_source_provided_opts(charttable *, const char *name,
 #define CHARTTABLE_RESOURCE_FAILED 2
 void charttable_resource_respond(charttable *, uint64_t req_id,
                                  const uint8_t *bytes, size_t len, int status);
+
+/* Raster tiles of another format. charttable reads PNG and WebP. For each other
+ * picture, such as a JPEG, it calls this function. With no function, or when
+ * the function does not give 0, the tile counts in charttable_failed_tiles.
+ *
+ * The function runs on the worker threads, on several at the same time, and
+ * must call no function with a charttable handle. `bytes` has `len` bytes with
+ * no zero after them, is valid only during the call, and can be cut or
+ * damaged. Read the size of the picture, get the memory for the pixels from
+ * charttable_tile_pixels, fill it, and return 0. */
+typedef struct charttable_tile_image charttable_tile_image;
+typedef int (*charttable_tile_decode_fn)(const uint8_t *bytes, size_t len,
+                                         charttable_tile_image *out,
+                                         void *user);
+
+/* Set the function before the first source: with a source, the call gives
+ * CHARTTABLE_ERR_SOURCE. NULL takes it away. `user` must stay valid until
+ * charttable_close returns. */
+int charttable_set_tile_decoder(charttable *, charttable_tile_decode_fn cb,
+                                void *user);
+
+/* Only inside a charttable_tile_decode_fn. Gives w * h * 4 bytes for the
+ * pixels: rows from the top, with no gap, each pixel as red, green, blue, and
+ * alpha that is not multiplied into the colors. charttable owns the memory. It
+ * starts as zeros, so set the alpha. NULL when a side is 0 or more than 16384,
+ * or when an allocation fails: then do not return 0. */
+uint8_t *charttable_tile_pixels(charttable_tile_image *out, uint32_t w,
+                                uint32_t h);
 
 /* ---- images ------------------------------------------------------------- */
 

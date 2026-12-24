@@ -418,6 +418,12 @@ pub const Map = struct {
         return s.diagnostics;
     }
 
+    /// Set the decoder of the host for raster tiles that are no PNG and no
+    /// WebP, such as JPEG. It must come before the first source.
+    pub fn setTileDecoder(self: *Map, decoder: ?caches.Decoder) error{HasSources}!void {
+        return self.cache.setDecoder(decoder);
+    }
+
     /// Point a style source name at a place tiles come from. Returns the
     /// cache's source index. Re-binding a name replaces it.
     pub fn bindSource(self: *Map, name: []const u8, src: caches.Source) !usize {

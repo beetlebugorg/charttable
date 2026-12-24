@@ -34,7 +34,7 @@ Fills and lines have no antialiasing. The C API has no option for it.
 ## Tiles
 
 - **No network.** charttable opens no URL. The host gives each tile, sprite sheet, and glyph range ([Give tiles, sprites, and glyphs](guides/resources.md)).
-- **No JPEG.** A raster tile is PNG or WebP. A JPEG tile fails with no message.
+- **No JPEG decoder inside.** A raster tile is PNG or WebP. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/), and with none it is a failed tile.
 - **PMTiles.** The reader opens version 3, with gzip or no compression. An archive with brotli or zstd does not draw. `charttable_add_source_pmtiles` draws vector archives only.
 - **MLT.** The reader has a subset of the format: the subset that the encoder of tile57 writes.
 - **Limits.** One map has at most eight sources, and there is no function that removes one. One view asks for at most 256 tiles.

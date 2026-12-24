@@ -136,7 +136,7 @@ When the style has a source of this name, its type, its `encoding`, and its `max
 
 ### Raster and elevation tiles
 
-The style source has the type `raster` or `raster-dem`, and the bytes of a tile are a PNG or a WebP file. charttable has no JPEG decoder: a JPEG tile is a failed tile. The host must convert it to PNG.
+The style source has the type `raster` or `raster-dem`, and the bytes of a tile are a PNG or a WebP file. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/). With none, it is a failed tile.
 
 ## Give a sprite
 

@@ -115,7 +115,12 @@ pub const ReadError = error{
 const sig = [8]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
 /// Dimension cap: bounds every allocation (16384² RGBA = 1 GiB worst case)
 /// so hostile headers cannot ask for arbitrary memory.
-const max_dim: u32 = 16384;
+pub const max_dim: u32 = 16384;
+
+/// Whether these bytes start as each PNG does.
+pub fn looksLikePng(bytes: []const u8) bool {
+    return std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n");
+}
 
 /// Decode a PNG. `arena` should be an arena allocator — intermediate buffers
 /// (inflate window, raw scanlines) are not individually freed. `Image.rgba`

@@ -16,7 +16,7 @@ It has no network code. The host reads the tiles, the sprite sheets, and the gly
 
 ## Which tile formats can I use?
 
-Vector tiles in MVT, and MLT in the subset that the reader has. Raster tiles and elevation tiles in PNG and WebP. There is no JPEG reader. [Sources and tiles](concepts/tiles.md) has the details.
+Vector tiles in MVT, and MLT in the subset that the reader has. Raster tiles and elevation tiles in PNG and WebP. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/). [Sources and tiles](concepts/tiles.md) has the details.
 
 ## Can I draw GeoJSON?
 

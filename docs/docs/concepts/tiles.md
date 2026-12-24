@@ -20,7 +20,7 @@ A style gives a name and a type to each source. The host binds the name to a pla
 | Tile | Formats |
 |---|---|
 | Vector | MVT, and MLT ([MapLibre Tile](https://github.com/maplibre/maplibre-tile-spec)) with `"encoding": "mlt"` in the source. The MLT decoder reads a part of the format. |
-| Raster | PNG and WebP. There is no JPEG decoder. |
+| Raster | PNG and WebP. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/). |
 | Elevation (`raster-dem`) | PNG and WebP, with the `mapbox` or `terrarium` packing. |
 
 The style selects the decoder. For an archive, the header of the archive selects it when the style has no `encoding`.

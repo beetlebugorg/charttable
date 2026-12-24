@@ -138,13 +138,72 @@ command charttable_set_resource_provider {
     }
 }
 
+command charttable_set_tile_decoder {
+    group {c:Sources}
+    synopsis {int charttable_set_tile_decoder(charttable *, charttable_tile_decode_fn cb,
+                                void *user);}
+    summary {Sets the function that decodes the raster tiles that charttable cannot read, such as JPEG.}
+    description {
+        charttable reads PNG and WebP. It gives each other picture of a raster source to this function. It also gives it a PNG or a WebP picture that the build cannot read, but not a damaged one. With no function, or when the function does not give 0, the tile counts in `charttable_failed_tiles`.
+
+        Set the function before the first source of the map. After it, the call gives `CHARTTABLE_ERR_SOURCE` and changes nothing.
+
+        > [!WARNING]
+        > The function runs on the worker threads, on several at the same time. It must call no function with a charttable handle: a call can wait for the worker that makes it, without end.
+
+        The function reads the size of the picture, gets the memory for the pixels from `charttable_tile_pixels`, fills it, and returns 0.
+    }
+    argument cb { summary {The function, or NULL for none. `bytes` has `len` bytes and no zero after them, and is valid only during the call. A tile can be cut or damaged, so the function must not read past `len`.} }
+    argument user { summary {A pointer of the host. The function gets it in each call. It must stay valid until `charttable_close` returns.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    status CHARTTABLE_ERR_SOURCE {The map has a source already.}
+    code c {
+        /* At the top level of the file. my_jpeg_size and my_jpeg_rgba are
+         * from the image library of your program. */
+        static int decode(const uint8_t *bytes, size_t len,
+                          charttable_tile_image *out, void *user) {
+            uint32_t w, h;
+            if (!my_jpeg_size(bytes, len, &w, &h)) return -1;
+            uint8_t *rgba = charttable_tile_pixels(out, w, h);
+            if (!rgba) return -1;
+            return my_jpeg_rgba(bytes, len, rgba) ? 0 : -1;
+        }
+
+        /* After charttable_open, before the first source: */
+        charttable_set_tile_decoder(ct, decode, NULL);
+    }
+    see {charttable_tile_pixels charttable_failed_tiles charttable_add_source_provided_opts}
+    zig {
+        synopsis {pub fn setTileDecoder(self: *Map, decoder: ?caches.Decoder) error{HasSources}!void}
+        description {A `charttable.cache.Decoder` has the fields `ptr` and `decode`. `decode` gets `ptr`, an arena, and the bytes, and gives a `charttable.cache.Image` or null. It allocates the pixels from the arena. `ptr` must live until `Map.deinit`.}
+    }
+}
+
+command charttable_tile_pixels {
+    group {c:Sources}
+    synopsis {uint8_t *charttable_tile_pixels(charttable_tile_image *out, uint32_t w,
+                                uint32_t h);}
+    summary {Gives the memory for the pixels of a tile, inside the function of charttable_set_tile_decoder.}
+    description {
+        The memory has `w * h * 4` bytes: the rows from the top, with no gap, and each pixel as red, green, blue, and alpha. The alpha is not multiplied into the colors. The memory starts as zeros, so set the alpha to 255 for a picture without one.
+
+        charttable owns the memory. Do not free it, and do not keep it after the function returns. A second call in the same function gives new memory for a new size.
+    }
+    argument out { summary {The pointer that the function got.} }
+    argument w { summary {The width in pixels, from 1 to 16384.} }
+    argument h { summary {The height in pixels, from 1 to 16384.} }
+    returns {The memory. NULL when a side is out of its range, or when an allocation failed. Then the function must not return 0.}
+    see {charttable_set_tile_decoder}
+}
+
 command charttable_resource_respond {
     group {c:Sources}
     synopsis {void charttable_resource_respond(charttable *, uint64_t req_id,
                                  const uint8_t *bytes, size_t len, int status);}
     summary {Gives charttable the answer to one tile request.}
     description {
-        The bytes are one tile with no compression around it. charttable does not decompress gzip here. A vector tile is MVT or MLT, and a raster tile is PNG or WebP. There is no JPEG decoder.
+        The bytes are one tile with no compression around it. charttable does not decompress gzip here. A vector tile is MVT or MLT, and a raster tile is PNG or WebP. For another format, such as JPEG, set `charttable_set_tile_decoder`.
 
         | Status | Value | Meaning |
         |---|---|---|

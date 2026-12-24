@@ -33,6 +33,7 @@ const coord = @import("source/coord.zig");
 const gpu = @import("gpu/gpu.zig");
 const Lock = @import("util/lock.zig").Lock;
 const jsondepth = @import("util/jsondepth.zig");
+const png = @import("util/png.zig");
 
 /// Status codes. 0 is success; everything else is negative so `if (rc)` in C
 /// reads as "something went wrong".
@@ -154,6 +155,11 @@ const Handle = struct {
     /// draw the range at all.
     sprite_uploaded: u32 = 0,
     glyphs_dirty: bool = false,
+
+    /// The decoder of the host. Set before the first source, so the worker
+    /// threads read both with no lock.
+    tile_decode: ?TileDecodeFn = null,
+    tile_decode_user: ?*anyopaque = null,
 
     on_missing: ?MissingImageFn = null,
     missing_user: ?*anyopaque = null,
@@ -623,6 +629,59 @@ export fn charttable_set_resource_provider(
     defer self.mu.unlock();
     self.on_resource = cb;
     self.resource_user = user;
+}
+
+const TileDecodeFn = *const fn (
+    bytes: [*]const u8,
+    len: usize,
+    out: *TileImage,
+    user: ?*anyopaque,
+) callconv(.c) c_int;
+
+/// The picture that a call of the host's decoder makes.
+const TileImage = struct {
+    arena: std.mem.Allocator,
+    image: ?caches.Image = null,
+};
+
+/// Set the function that decodes the raster tiles that charttable cannot
+/// read, or null for none. Refused once the map has a source: from then on the
+/// worker threads read the function with no lock.
+export fn charttable_set_tile_decoder(
+    h: ?*anyopaque,
+    cb: ?TileDecodeFn,
+    user: ?*anyopaque,
+) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    self.m.setTileDecoder(if (cb == null) null else .{ .ptr = self, .decode = decodeTile }) catch
+        return ERR_SOURCE;
+    self.tile_decode = cb;
+    self.tile_decode_user = user;
+    return OK;
+}
+
+/// Runs on a worker thread, with no lock.
+fn decodeTile(ptr: ?*anyopaque, arena: std.mem.Allocator, bytes: []const u8) ?caches.Image {
+    const self: *const Handle = @ptrCast(@alignCast(ptr.?));
+    const cb = self.tile_decode orelse return null;
+    if (bytes.len == 0) return null;
+    var out = TileImage{ .arena = arena };
+    if (cb(bytes.ptr, bytes.len, &out, self.tile_decode_user) != OK) return null;
+    return out.image;
+}
+
+/// The memory for the pixels of a tile, for a call of the host's decoder.
+/// charttable owns it. It starts as zeros, so a picture that the host fills
+/// in part shows no old memory.
+export fn charttable_tile_pixels(out: ?*TileImage, w: u32, h: u32) callconv(.c) ?[*]u8 {
+    const o = out orelse return null;
+    o.image = null;
+    if (w == 0 or h == 0 or w > png.max_dim or h > png.max_dim) return null;
+    const px = o.arena.alloc(u8, @as(usize, w) * h * 4) catch return null;
+    @memset(px, 0);
+    o.image = .{ .w = w, .h = h, .rgba = px };
+    return px.ptr;
 }
 
 /// Answer one request. `status` is 0 for bytes, 1 for "no tile there", 2 for
@@ -1419,6 +1478,81 @@ test "capi: the map counts the failed tiles of the view, and not the empty ones"
         const failed: u32 = if (answer == .no_tile or answer == .lost) all else 0;
         try testing.expectEqual(failed, charttable_failed_tiles(h));
     }
+}
+
+test "capi: the host decodes the raster tiles that charttable cannot read" {
+    const Host = struct {
+        var map_handle: ?*anyopaque = null;
+        var on_other_thread = std.atomic.Value(bool).init(true);
+        var main_thread: std.Thread.Id = undefined;
+        const Tile = enum { good, cut, no_pixels };
+        var tile: Tile = .good;
+
+        fn onResource(req_id: u64, _: [*:0]const u8, _: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+            const jpeg = "\xff\xd8\xff\xe0";
+            charttable_resource_respond(map_handle, req_id, jpeg, if (tile == .cut) 3 else 4, 0);
+        }
+
+        fn decode(bytes: [*]const u8, len: usize, out: *TileImage, user: ?*anyopaque) callconv(.c) c_int {
+            if (std.Thread.getCurrentId() == main_thread) on_other_thread.store(false, .monotonic);
+            const size: *const u32 = @ptrCast(@alignCast(user.?));
+            if (bytes[0] != 0xff) return ERR_ARG;
+            if (tile == .no_pixels) return OK;
+            const px = charttable_tile_pixels(out, size.*, size.*) orelse return ERR_MEMORY;
+            // A real decoder finds the end of the bytes only after it has the size.
+            if (len < 4) return ERR_ARG;
+            @memset(px[0 .. @as(usize, size.*) * size.* * 4], 0x80);
+            return OK;
+        }
+    };
+    const style =
+        \\{"version": 8,
+        \\ "sources": {"photo": {"type": "raster", "tiles": ["https://x/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "p", "type": "raster", "source": "photo"}]}
+    ;
+    Host.main_thread = std.Thread.getCurrentId();
+    const Case = struct { size: u32, tile: Host.Tile = .good, decoder: bool = true, draws: bool = false };
+    for ([_]Case{
+        .{ .size = 256, .draws = true },
+        .{ .size = 512, .draws = true },
+        .{ .size = 256, .tile = .cut },
+        .{ .size = 256, .tile = .no_pixels },
+        .{ .size = png.max_dim + 1 },
+        .{ .size = 256, .decoder = false },
+    }) |case| {
+        const h = charttable_open(&.{ .workers = 3 }) orelse return error.OpenFailed;
+        defer charttable_close(h);
+        Host.map_handle = h;
+        Host.tile = case.tile;
+        var size = case.size;
+        if (case.decoder) try testing.expectEqual(OK, charttable_set_tile_decoder(h, Host.decode, &size));
+        try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+        try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+        charttable_set_resource_provider(h, Host.onResource, null);
+        try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
+        try testing.expectEqual(ERR_SOURCE, charttable_set_tile_decoder(h, null, null));
+        var v = View{ .lon = -76.4767, .lat = 38.9763, .zoom = 14 };
+        charttable_set_view(h, &v);
+        var spins: usize = 0;
+        while (spins < 5000 and charttable_idle(h) == 0) : (spins += 1) {
+            _ = charttable_tick(h, 0);
+            @import("util/lock.zig").sleepMs(1);
+        }
+        try testing.expectEqual(@as(c_int, 1), charttable_idle(h));
+        const m = &handle(h).?.m;
+        const all: u32 = @intCast(m.wanted.items.len);
+        try testing.expect(all > 0);
+        try testing.expectEqual(if (case.draws) 0 else all, charttable_failed_tiles(h));
+        const pictures = if (m.scene()) |b| b.patterns else &.{};
+        try testing.expectEqual(case.draws, pictures.len > 0);
+        if (case.draws) {
+            try testing.expectEqual(case.size, pictures[0].w);
+            try testing.expectEqual(@as(u8, 0x80), pictures[0].rgba[0]);
+        }
+    }
+    try testing.expect(Host.on_other_thread.load(.monotonic));
+    try testing.expectEqual(ERR_HANDLE, charttable_set_tile_decoder(null, null, null));
+    try testing.expect(charttable_tile_pixels(null, 1, 1) == null);
 }
 
 test "capi: the map asks one time for a tile that is too large" {

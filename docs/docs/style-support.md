@@ -65,7 +65,7 @@ The program prints one line for `line-blur` of the layer `roads`, and one line f
 | Type | Support | Tiles |
 |---|---|---|
 | `vector` | Yes | MVT, and the subset of MLT that the reader of charttable has. |
-| `raster` | Yes | PNG, and WebP. There is no JPEG reader, so a JPEG tile fails. |
+| `raster` | Yes | PNG and WebP. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/). |
 | `raster-dem` | Yes | PNG and WebP with the encoding `mapbox` or `terrarium`. Each other encoding is read as `mapbox`. |
 | `geojson`, `image`, `video` | Skipped | |
 
