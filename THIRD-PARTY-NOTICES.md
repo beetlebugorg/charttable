@@ -13,7 +13,7 @@ license.
 | Part | Where | License |
 |---|---|---|
 | earcut, a port | `src/layout/earcut.zig` | ISC |
-| libwebp 1.4.0, libpng 1.6.44, zlib 1.3.1 | compiled into a default build | BSD-3-Clause, libpng-2.0, zlib |
+| libwebp 1.4.0, libpng 1.6.59, zlib 1.3.1 | compiled into a default build | BSD-3-Clause, libpng-2.0, zlib |
 | Vulkan headers | `vendor/vulkan/` | Apache-2.0 |
 | fixtures of the MapLibre style spec | `test/spec/` | BSD-3-Clause and its notices |
 | Inter and IBM Plex Mono | `docs/fm/style/kit/fonts/`, the docs site only | OFL-1.1 |
@@ -189,7 +189,7 @@ for these implementations of WebM shall terminate as of the date such
 litigation is filed.
 ```
 
-### libpng 1.6.44 (`LICENSE`)
+### libpng 1.6.59 (`LICENSE`)
 
 ```
 COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
@@ -198,8 +198,8 @@ COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
 PNG Reference Library License version 2
 ---------------------------------------
 
- * Copyright (c) 1995-2024 The PNG Reference Library Authors.
- * Copyright (c) 2018-2024 Cosmin Truta.
+ * Copyright (c) 1995-2026 The PNG Reference Library Authors.
+ * Copyright (c) 2018-2026 Cosmin Truta.
  * Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson.
  * Copyright (c) 1996-1997 Andreas Dilger.
  * Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.

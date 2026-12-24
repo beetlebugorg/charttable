@@ -21,7 +21,7 @@ pub const have = build_opts.libpng;
 pub const Error = error{
     /// Not a PNG, or one libpng could not read.
     Malformed,
-    /// This build has no libpng.
+    /// This build has no libpng, or the PNG is interlaced and has 16 bits.
     Unsupported,
     OutOfMemory,
 };
@@ -33,6 +33,10 @@ pub const Image = struct {
     h: u32,
     rgba: []u8,
 };
+
+/// Where the first chunk of each PNG has the bit depth and the interlace.
+const ihdr_depth = 24;
+const ihdr_interlace = 28;
 
 pub fn decode(arena: std.mem.Allocator, bytes: []const u8) Error!Image {
     if (!have) return error.Unsupported;
@@ -48,6 +52,16 @@ pub fn decode(arena: std.mem.Allocator, bytes: []const u8) Error!Image {
     if (image.width == 0 or image.height == 0 or image.width > 16384 or image.height > 16384) {
         c.png_image_free(&image);
         return error.Malformed;
+    }
+
+    // The simplified API of libpng 1.6.51 to 1.6.59 gives wrong pixels for an
+    // interlaced image of 16 bits: a pass copies whole rows over the pixels of
+    // the pass before it. Remove this when a release repairs it. The test
+    // below reads such an image both ways. The header is whole here, so both
+    // bytes are there.
+    if (bytes[ihdr_depth] == 16 and bytes[ihdr_interlace] != 0) {
+        c.png_image_free(&image);
+        return error.Unsupported;
     }
 
     image.format = c.PNG_FORMAT_RGBA;
@@ -70,6 +84,57 @@ test "a build without libpng declines rather than pretending" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try testing.expectError(error.Unsupported, decode(arena.allocator(), "\x89PNG\r\n\x1a\n"));
+}
+
+// The same picture of 8 by 8 gray pixels, where pixel N has the value N: with
+// 8 and with 16 bits, plain and interlaced.
+const gray8 =
+    "89504e470d0a1a0a0000000d4948445200000008000000080800000000e164e157000000" ++
+    "504944415478da63606064626661656367e0e0e4e2e6e1e5e36710101412161115136790" ++
+    "9094929691959367505054525651555367d0d0d4d2d6d1d5d367303034323631353367b0" ++
+    "b0b4b2b6b1b5b30700bbf807e14ea012480000000049454e44ae426082";
+const gray8_interlaced =
+    "89504e470d0a1a0a0000000d49484452000000080000000808000000019663d1c1000000" ++
+    "564944415478da05c1870242000005c067cf6485ecec96552932feffafdc01a011672059" ++
+    "240554ddb4d0f6ef0104c570d08c938d4b9a97e85e9f2f784194e483728473763d3f0823" ++
+    "54d7dbfdf1ac1bfcc6e93f2febb603ee6307e1245f6e8f0000000049454e44ae426082";
+const gray16 =
+    "89504e470d0a1a0a0000000d4948445200000008000000081000000000b1f43d14000000" ++
+    "824944415478da05c1050282001000b003e954ba0595ee6ef8ffafdc00004150f4f1c030" ++
+    "1c270892048aa2698661598ee379411045783e5f2f4992654551554dd375300cd3b42cdb" ++
+    "761cd7f5bcf71b7c3f083e9feff7f70bc3288a63489234cdb23c2f8ab2acaaba86a669db" ++
+    "aeebfb6118c7699a67589675ddb67d3f8ef3bcaefbfe03c5660fc1ae51b6f70000000049" ++
+    "454e44ae426082";
+pub const gray16_interlaced =
+    "89504e470d0a1a0a0000000d4948445200000008000000081000000001c6f30d82000000" ++
+    "874944415478da05c1870242000005c047324399c988cade51d9feffafba03008a82efbf" ++
+    "5e20499ac6e31145389f1545d30c034df37ef7fdf70b82381c8e4786c1e5a2aaba6e9a08" ++
+    "82e7330ce3186ddb759fcfef0796e5389e1784d3491425499671bd5ad6ed66db8ee3ba9e" ++
+    "77bf2349d234cbf2bc28cab2aaea1ac3308ed334cfcbb2aedbb6ef7f78ec0fc1f9d8b546" ++
+    "0000000049454e44ae426082";
+
+fn decodeHex(a: std.mem.Allocator, hex: []const u8) Error!Image {
+    const bytes = try a.alloc(u8, hex.len / 2);
+    _ = std.fmt.hexToBytes(bytes, hex) catch unreachable;
+    return decode(a, bytes);
+}
+
+test "an interlaced image is the plain image, or it is refused" {
+    if (!have) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const plain = try decodeHex(a, gray8);
+    for (0..64) |i| try testing.expectEqualSlices(u8, &.{ @intCast(i), @intCast(i), @intCast(i), 255 }, plain.rgba[i * 4 ..][0..4]);
+    try testing.expectEqualSlices(u8, plain.rgba, (try decodeHex(a, gray8_interlaced)).rgba);
+
+    // libpng reads 16 bits as linear light when the file does not say more, so
+    // only the shape of this one is known here: each gray is darker than the next.
+    const deep = try decodeHex(a, gray16);
+    for (1..64) |i| try testing.expect(deep.rgba[i * 4] >= deep.rgba[(i - 1) * 4]);
+
+    try testing.expectError(error.Unsupported, decodeHex(a, gray16_interlaced));
 }
 
 test "libpng and our own reader agree, pixel for pixel" {
