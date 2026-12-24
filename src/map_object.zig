@@ -419,12 +419,13 @@ pub const Map = struct {
     }
 
     /// Point a style source name at a place tiles come from. Returns the
-    /// cache's source index. Re-binding a name replaces it.
+    /// cache's source index. Re-binding a name replaces it and keeps the
+    /// tiles. When the new place has other tiles, call `unbindSource` first.
     pub fn bindSource(self: *Map, name: []const u8, src: caches.Source) !usize {
         self.waitForBuild(); // the worker reads cache.sources
         for (self.bound.items) |*b| {
             if (std.mem.eql(u8, b.name, name)) {
-                self.cache.sources.items[b.index] = src;
+                self.cache.replaceSource(b.index, src);
                 self.dirty = true;
                 return b.index;
             }
@@ -435,6 +436,23 @@ pub const Map = struct {
         try self.bound.append(self.gpa, .{ .name = owned, .index = idx });
         self.dirty = true;
         return idx;
+    }
+
+    /// Take a source away with its tiles. A Map holds `caches.max_sources`, and
+    /// this gives the place back. A host that swaps in a style of another
+    /// publisher calls this first: two styles often use one name for two places.
+    pub fn unbindSource(self: *Map, name: []const u8) void {
+        self.waitForBuild(); // the worker reads the tiles
+        for (self.bound.items, 0..) |b, i| {
+            if (!std.mem.eql(u8, b.name, name)) continue;
+            self.cache.removeSource(b.index);
+            self.gpa.free(b.name);
+            _ = self.bound.swapRemove(i);
+            // A bucket of one of its tiles must not serve the next source.
+            self.style_generation += 1;
+            self.dirty = true;
+            return;
+        }
     }
 
     /// Bind a pmtiles archive to a style source name, taking the decoder and
@@ -1441,7 +1459,7 @@ pub const Map = struct {
         const cy = self.cam.center.y;
 
         for (self.cache.sources.items, 0..) |src, si| {
-            if (!self.sourceInStyle(si)) continue;
+            if (!self.cache.hasSource(si) or !self.sourceInStyle(si)) continue;
             // A 256-px source is sampled a level deeper so its pixels land
             // at the same density as a 512-px one (see Source.tile_size).
             const tz: u8 = @intCast(std.math.clamp(
@@ -2043,6 +2061,35 @@ test "Map: a query reads the tile under the point with no surface" {
     try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, hits[0].get("fill-color").?.color.rgba8());
     try testing.expectEqual(@as(u32, 1), stub.asked.load(.monotonic));
     try testing.expectError(error.BadArgument, m.query(arena.allocator(), std.math.nan(f64), 0, 14, .{}));
+}
+
+test "Map: a source that goes takes its tiles, and the next one of its name has its own" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var next = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(14));
+    m.setViewport(512, 512);
+    m.setView(-76.4767, 38.9763, 14);
+    try settle(&m);
+    try testing.expect(m.scene().?.ranges.len > 0);
+
+    m.unbindSource("chart");
+    try settle(&m);
+    try testing.expectEqual(@as(usize, 0), m.scene().?.ranges.len);
+    try testing.expectEqual(@as(usize, 0), m.cache.residentBytes());
+
+    const asked = stub.asked.load(.monotonic);
+    _ = try m.bindSource("chart", next.source(14));
+    try settle(&m);
+    try testing.expect(m.scene().?.ranges.len > 0);
+    try testing.expect(next.asked.load(.monotonic) >= 4);
+    try testing.expectEqual(asked, stub.asked.load(.monotonic));
 }
 
 test "Map: tiles load, the scene builds once, and idle settles true" {

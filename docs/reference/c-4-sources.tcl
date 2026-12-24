@@ -12,7 +12,7 @@ command charttable_add_source_pmtiles {
 
         A second call with the same name adds an archive to the source. For each tile, an archive with bounds that contain the whole tile comes first, and then the archive whose highest zoom is the nearest to the zoom of the tile. Add all the archives of a source before the first `charttable_tick`, because the map keeps the answers that it has, also the answer that there is no tile.
 
-        The library maps the file into memory. The file must stay in place, with no change, until `charttable_close`. There is no function that removes a source. [Draw local PMTiles archives](../../guides/offline-pmtiles/) has a full example.
+        The library maps the file into memory. The file must stay in place, with no change, until `charttable_close`. `charttable_remove_source` takes the source away, and the files stay open until `charttable_close`. [Draw local PMTiles archives](../../guides/offline-pmtiles/) has a full example.
     }
     argument name { summary {The name of the source in the style. The call copies it.} }
     argument path { summary {The path of the file. A relative path starts at the working directory of the process.} }
@@ -88,7 +88,7 @@ command charttable_add_source_provided_opts {
 
         The zoom range has a limit of 22. A `maxzoom` below `minzoom` counts as `minzoom`. Above `maxzoom` the map draws the tiles of `maxzoom` larger.
 
-        A second call with the same name replaces the earlier binding. The map keeps the tiles that it has.
+        A second call with the same name replaces the earlier binding, and the map keeps the tiles that it has. When the source has other tiles now, call `charttable_remove_source` before.
     }
     argument name { summary {The name of the source in the style. The call copies it.} }
     argument opts { summary {A [`charttable_provided_opts`](../../c-api/#structs), or NULL for vector tiles, MVT, and the zoom levels 0 to 22. The call copies it.} }
@@ -105,6 +105,36 @@ command charttable_add_source_provided_opts {
     zig {
         synopsis {pub fn bindProvider(self: *Map, name: []const u8, p: *providers.Provider) !usize}
         description {Set the fields `kind`, `encoding`, `minzoom`, `maxzoom`, `tile_size`, and `bounds` of the provider before the call. `bounds` is the area with data, in world fractions, and limits the requests. It has no C form.}
+    }
+}
+
+command charttable_remove_source {
+    group {c:Sources}
+    synopsis {int charttable_remove_source(charttable *, const char *name);}
+    summary {Takes a source away, with its tiles and its open requests.}
+    description {
+        The source can be of each kind. The next source gets its place, so a map can have more than 8 sources one after the other.
+
+        Call it before you set the style of another publisher. Two styles often use one name for two places, and the map keeps the tiles by the name. Without this call, the tiles of the first style show in the second one.
+
+        An answer for one of its requests that comes later is ignored. A name with no source is no error.
+    }
+    argument name { summary {The name of the source.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    code c {
+        charttable_remove_source(ct, "osm");
+        charttable_set_style_json(ct, other, strlen(other));
+        charttable_add_source_provided(ct, "osm");
+    }
+    see {charttable_add_source_provided charttable_add_source_pmtiles charttable_set_style_json}
+    zig {
+        synopsis {pub fn unbindSource(self: *Map, name: []const u8) void}
+        description {A source of `bindProvider` also needs `Provider.reset`, which forgets the requests and the answers of the provider. Call it after `unbindSource`. The provider, or the reader of an archive, must still live until `Map.deinit`, because a worker can be reading it.}
+        code {
+            map.unbindSource("osm");
+            tiles.reset();
+        }
     }
 }
 

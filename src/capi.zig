@@ -197,6 +197,9 @@ const Handle = struct {
     const Library = struct {
         lib: caches.PmtilesLibrary,
         name: [:0]u8,
+        /// `charttable_remove_source` took it away. The archives stay open,
+        /// because a worker can still read one.
+        gone: bool = false,
     };
 };
 
@@ -448,7 +451,7 @@ export fn charttable_add_source_pmtiles(
     // Repeat calls for one source name build a LIBRARY: many archives, one
     // source, finest cell first. That is how a chart plotter opens a folder.
     for (self.libraries.items) |lb| {
-        if (!std.mem.eql(u8, lb.name, want)) continue;
+        if (lb.gone or !std.mem.eql(u8, lb.name, want)) continue;
         lb.lib.add(&ar.reader) catch return ERR_MEMORY;
         _ = self.m.bindPmtilesLibrary(want, &lb.lib) catch |e| return bindErr(e);
         return OK;
@@ -458,6 +461,7 @@ export fn charttable_add_source_pmtiles(
         self.gpa.destroy(lb);
         return ERR_MEMORY;
     };
+    lb.gone = false;
     lb.lib = caches.PmtilesLibrary.init(self.gpa);
     lb.lib.add(&ar.reader) catch return ERR_MEMORY;
     self.libraries.append(self.gpa, lb) catch return ERR_MEMORY;
@@ -472,7 +476,7 @@ export fn charttable_source_archive_count(h: ?*anyopaque, name: [*:0]const u8) c
     defer self.mu.unlock();
     const want = std.mem.span(name);
     for (self.libraries.items) |lb| {
-        if (std.mem.eql(u8, lb.name, want)) return @intCast(lb.lib.count());
+        if (!lb.gone and std.mem.eql(u8, lb.name, want)) return @intCast(lb.lib.count());
     }
     return 0;
 }
@@ -611,6 +615,23 @@ export fn charttable_add_source_provided_opts(
         self.gpa.destroy(pr);
         return bindErr(e);
     };
+    return OK;
+}
+
+/// Take a source away with its tiles and its open requests. The next source
+/// gets its place.
+export fn charttable_remove_source(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    const n = std.mem.span(name);
+    self.m.unbindSource(n);
+    for (self.libraries.items) |lb| {
+        if (std.mem.eql(u8, lb.name, n)) lb.gone = true;
+    }
+    // The entry stays, because a request id names its place in the list.
+    for (self.provided.items) |pr| {
+        if (std.mem.eql(u8, pr.name, n)) pr.provider.reset();
+    }
     return OK;
 }
 
@@ -2189,6 +2210,16 @@ test "capi: the ninth source is refused, not aliased onto the first" {
     name = @splat(0);
     _ = try std.fmt.bufPrint(&name, "s{d}", .{caches.max_sources});
     try testing.expectEqual(ERR_SOURCE, charttable_add_source_provided(h, &name));
+
+    // A source that goes gives its place back, as often as you like.
+    for (0..3) |_| {
+        try testing.expectEqual(OK, charttable_remove_source(h, "s3"));
+        try testing.expectEqual(OK, charttable_add_source_provided(h, &name));
+        try testing.expectEqual(ERR_SOURCE, charttable_add_source_provided(h, "s3"));
+        try testing.expectEqual(OK, charttable_remove_source(h, &name));
+        try testing.expectEqual(OK, charttable_add_source_provided(h, "s3"));
+    }
+    try testing.expectEqual(OK, charttable_remove_source(h, "nobody"));
 
     // Re-binding a name already present still works: it replaces, and takes
     // no new slot.
