@@ -995,6 +995,29 @@ export fn charttable_get_view(h: ?*anyopaque, v: ?*View) callconv(.c) void {
     };
 }
 
+/// The same with the compass direction that is up: 90 puts east at the top. The
+/// bearing of `View` has the other sign, and it stays for the programs that
+/// use it.
+export fn charttable_set_view_up(h: ?*anyopaque, lon: f64, lat: f64, zoom: f64, up_deg: f64) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    for ([_]f64{ lon, lat, zoom, up_deg }) |x| {
+        if (!std.math.isFinite(x)) return ERR_ARG;
+    }
+    self.m.setView(lon, lat, zoom);
+    self.m.cam.rotation = -std.math.degreesToRadians(@mod(up_deg, 360));
+    return OK;
+}
+
+/// The compass direction that is up, from 0 to 360.
+export fn charttable_get_view_up(h: ?*anyopaque) callconv(.c) f64 {
+    const self = locked(h) orelse return 0;
+    defer self.mu.unlock();
+    const up = @mod(-std.math.radiansToDegrees(self.m.cam.rotation), 360);
+    // A very small negative angle rounds to 360.
+    return if (up >= 360) 0 else up;
+}
+
 export fn charttable_pan(h: ?*anyopaque, dx_pt: f32, dy_pt: f32) callconv(.c) void {
     const self = locked(h) orelse return;
     defer self.mu.unlock();
@@ -1994,6 +2017,48 @@ test "capi: the tile 0/0/0 draws at its place" {
     try p.draw();
     try p.expectAt(100, 200, green);
     try p.expectAt(400, 200, white);
+}
+
+test "capi: with east up, the west is at the bottom, in the picture and in the answers" {
+    var p = try Picture.init(
+        \\{"id": "f", "type": "fill", "source": "s", "source-layer": "a", "paint": {"fill-color": "#00ff00"}}
+    , 256, 256, null);
+    defer p.deinit();
+    // The west half of the tile 0/0/0 is green.
+    try testing.expectEqual(OK, charttable_set_view_up(p.h, 0, 40, 0, 90));
+    try p.settle();
+    try p.draw();
+    try p.expectAt(128, 40, white);
+    try p.expectAt(128, 216, green);
+    try testing.expectEqual(@as(f64, 90), charttable_get_view_up(p.h));
+
+    var x: f32 = 0;
+    var y: f32 = 0;
+    charttable_geo_to_screen(p.h, 20, 40, &x, &y);
+    try testing.expectApproxEqAbs(@as(f32, 128), x, 0.01);
+    try testing.expect(y < 120);
+    var lon: f64 = 0;
+    charttable_screen_to_geo(p.h, 128, 216, &lon, null);
+    try testing.expect(lon < -20);
+    // The bearing of the old call is the same turn with the other sign.
+    var v = View{};
+    charttable_get_view(p.h, &v);
+    try testing.expectApproxEqAbs(@as(f64, -90), v.bearing_deg, 1e-9);
+}
+
+test "capi: the direction that is up stays between 0 and 360" {
+    const h = charttable_open(null) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    for ([_][2]f64{ .{ 0, 0 }, .{ 360, 0 }, .{ -90, 270 }, .{ 725, 5 } }) |c| {
+        try testing.expectEqual(OK, charttable_set_view_up(h, 0, 0, 3, c[0]));
+        try testing.expectApproxEqAbs(c[1], charttable_get_view_up(h), 1e-9);
+    }
+    var v = View{ .zoom = 3, .bearing_deg = 1e-16 };
+    charttable_set_view(h, &v);
+    try testing.expectEqual(@as(f64, 0), charttable_get_view_up(h));
+    try testing.expectEqual(ERR_ARG, charttable_set_view_up(h, 10, 0, 3, std.math.nan(f64)));
+    charttable_get_view(h, &v);
+    try testing.expectApproxEqAbs(@as(f64, 0), v.lon, 1e-9);
 }
 
 test "capi: a wide window draws each copy of the world one time" {

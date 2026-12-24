@@ -53,7 +53,9 @@ typedef struct {
     double lat;
     double zoom;
     double bearing_deg; /* a positive value turns the picture clockwise: the
-                         * opposite sign of `bearing` in the style spec */
+                         * opposite sign of `bearing` in the style spec. For
+                         * the compass direction that is up, use
+                         * charttable_set_view_up */
 } charttable_view;
 
 /* Called once per image name the style asks for and the sprite cannot
@@ -326,6 +328,16 @@ void charttable_remove_image(charttable *, const char *name);
 
 void charttable_set_view(charttable *, const charttable_view *);
 void charttable_get_view(charttable *, charttable_view *);
+
+/* The same, with the compass direction that is up: 0 has north at the top, and
+ * 90 has east there, as `bearing` in the style spec. A value that is not a
+ * finite number gives CHARTTABLE_ERR_ARG and moves nothing. */
+int charttable_set_view_up(charttable *, double lon, double lat, double zoom,
+                           double up_deg);
+/* The compass direction that is up, from 0 to 360, also after
+ * charttable_set_view. */
+double charttable_get_view_up(charttable *);
+
 void charttable_pan(charttable *, float dx_pt, float dy_pt);
 void charttable_zoom_at(charttable *, double dzoom, float x_pt, float y_pt);
 
