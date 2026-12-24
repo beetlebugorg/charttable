@@ -85,7 +85,7 @@ Tool calls:
 - Stage explicit paths. Never use `git add -A`.
 - Do not push, add a remote, or make a tag, unless the user asks. A branch `land/NAME` and the lander are the exceptions: they are the way to main.
 - Start each issue with `tclsh tools/start.tcl N`. Continue parked work, never redo it. Park unfinished work as `park/N-NAME` with a note on the issue.
-- Open no pull request. Work on a branch in a worktree, with no merge commit.
+- Open no pull request. Work on a branch in a worktree. When main moves under you, merge it into your branch and sign that merge. Never rebase commits of somebody else: it takes their signature away.
 - Name the issue in each commit: `Refs #N` or `Part of #N` for a part of the work, `Closes #N` for the last part.
 - Run `tclsh tools/land.tcl -dry` on the branch first: it runs the checks of the lander on the current branch, and pushes and comments nothing. It takes no place in the queue of the lands, so it never makes a real land wait. Real lands go to main in the order that they started. Then the coordinator lands with `tclsh tools/land.tcl BRANCH`, or a worker pushes the branch as `land/NAME` when the coordinator asks, and `tclsh tools/land.tcl -watch` lands it. The lander rebases the branch on main, runs the checks of its areas, and pushes to main only when they pass (the top of `tools/land.tcl` has the steps and the areas). It comments on each issue with the commit, and closes the issues of `Closes #N`. A failed land comments on the issue with the failed checks and keeps the branch.
 - Use the shared Zig cache of the repo in each worktree: `~/Projects/.cache/charttable-zig` (`zig build --cache-dir ~/Projects/.cache/charttable-zig`). Do not delete it. The lander prunes it at 30 GB.
