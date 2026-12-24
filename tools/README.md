@@ -5,7 +5,7 @@ These scripts run in `tclsh` 8.6 or later. [AGENTS.md](../AGENTS.md) has the com
 | File | What it does |
 |---|---|
 | `start.tcl` | Starts the work on an issue: prints its branches and comments, and makes a worktree. |
-| `land.tcl` | Rebases a branch on `main`, runs the checks of the changed files, and pushes to `main`. |
+| `land.tcl` | Merges a branch into `main`, runs the checks of the changed files, and lets GitHub sign the merge. No commit is written again. |
 | `check-repo.tcl` | Finds a path of one machine in the code, and a file or a comment of `specs/`. |
 | `check-reference.tcl` | Compares `docs/reference/` with `charttable.h` and the Zig type `Map`. |
 | `conformance.tcl` | Fails when `PASS_FLOOR` is lower than on `origin/main`. |
