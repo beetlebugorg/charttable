@@ -10,14 +10,14 @@ command charttable_set_view {
         `bearing_deg` turns the map. It is in degrees, and 0 has north at the top. charttable has no pitch.
 
         > [!WARNING]
-        > A positive `bearing_deg` turns the picture clockwise: with 90, north is at the right and west is at the top. The `bearing` of the style spec has the opposite sign: with 90, east is at the top. For a bearing of the style spec, or for a course at the top, give the negative value.
+        > A positive `bearing_deg` turns the picture clockwise: with 90, north is at the right and west is at the top. The `bearing` of the style spec has the opposite sign: with 90, east is at the top. For a bearing of the style spec, or for a course at the top, call `charttable_set_view_up`.
     }
     argument view { summary {The new view: `lon` and `lat` in degrees, `zoom`, and `bearing_deg`. The call copies it. NULL has no effect.} }
     code c {
         charttable_view v = { .lon = -76.48, .lat = 38.98, .zoom = 12 };
         charttable_set_view(ct, &v);
     }
-    see {charttable_get_view charttable_set_zoom_range charttable_zoom_toward}
+    see {charttable_set_view_up charttable_get_view charttable_set_zoom_range charttable_zoom_toward}
     zig {
         synopsis {pub fn setView(self: *Map, lon: f64, lat: f64, zoom: f64) void}
         description {`setView` is a method of `charttable.map_object.Map`. It does not set the bearing: the field `cam.rotation` of the map has the bearing in radians, with the sign of `bearing_deg`.}
@@ -37,7 +37,7 @@ command charttable_get_view {
         charttable_get_view(ct, &v);
         printf("%.5f %.5f z%.2f\n", v.lon, v.lat, v.zoom);
     }
-    see {charttable_set_view}
+    see {charttable_set_view charttable_get_view_up}
     zig {
         synopsis {pub fn camera(self: *Map) *cameras.Camera}
         description {Read the fields `center`, `zoom`, and `rotation` of the `Camera`. `charttable.camera.worldToLonLat` gives the longitude in `x` and the latitude in `y`.}
@@ -47,6 +47,46 @@ command charttable_get_view {
             std.debug.print("{d:.5} {d:.5} z{d:.2}\n", .{ at.x, at.y, cam.zoom });
         }
     }
+}
+
+command charttable_set_view_up {
+    group {c:Camera}
+    synopsis {int charttable_set_view_up(charttable *, double lon, double lat, double zoom,
+                           double up_deg);}
+    summary {Moves the camera, and puts a compass direction at the top.}
+    description {
+        The call does the same as `charttable_set_view`, with another way to say the turn. With `up_deg` 0, north is at the top. With 90, east is there. This is the `bearing` of the style spec, and the course of a boat for a map with the course at the top.
+    }
+    argument lon { summary {The longitude in degrees.} }
+    argument lat { summary {The latitude in degrees.} }
+    argument zoom { summary {The zoom.} }
+    argument up_deg { summary {The compass direction at the top, in degrees. Each finite value is good: -90 is the same as 270.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    status CHARTTABLE_ERR_ARG {A value is not a finite number. The camera does not move.}
+    code c {
+        /* The course of the boat is at the top. */
+        charttable_set_view_up(ct, boat.lon, boat.lat, 14, boat.course_deg);
+    }
+    see {charttable_get_view_up charttable_set_view}
+    zig {
+        synopsis {pub fn setView(self: *Map, lon: f64, lat: f64, zoom: f64) void}
+        description {In Zig, set `cam.rotation` of the map after `setView`: the direction in radians, with the opposite sign.}
+    }
+}
+
+command charttable_get_view_up {
+    group {c:Camera}
+    synopsis {double charttable_get_view_up(charttable *);}
+    summary {Gives the compass direction at the top of the picture.}
+    description {
+        The answer is in degrees, 0 or more and below 360. It is right after each call that turns the map, also after `charttable_set_view`.
+    }
+    returns {The direction, or 0 when the handle is NULL.}
+    code c {
+        draw_compass(charttable_get_view_up(ct));
+    }
+    see {charttable_set_view_up charttable_get_view}
 }
 
 command charttable_set_zoom_range {

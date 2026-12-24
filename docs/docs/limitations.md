@@ -63,7 +63,7 @@ A run on 2026-12-22 (macOS 27.0, Apple M1, Metal) showed this fault.
 
 | Fault | Workaround |
 |---|---|
-| A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | Change the sign of a bearing of a style. |
+| A positive `bearing_deg` turns the picture clockwise. The `bearing` of the style spec has the opposite sign. | For the compass direction at the top, call `charttable_set_view_up`. |
 
 ## Platforms
 
