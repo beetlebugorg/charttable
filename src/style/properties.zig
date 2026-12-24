@@ -227,6 +227,7 @@ pub const raster_props = [_]Prop{
     visibility_prop,
     // "Defaults to 1", range [0, 1]. No data-driven row (interpolate only).
     .{ .name = "raster-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = false },
+    .{ .name = "raster-brightness-max", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = false },
 };
 
 /// The tier-1 property table for a layer type.
