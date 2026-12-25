@@ -430,9 +430,36 @@ fn opType(op: Op, tys: []const tc.Type, want: ?tc.Type) ParseError!tc.Type {
     }
 }
 
+/// Where the folds of one style work, and what their results may keep.
+///
+/// A fold evaluates a constant part of an expression at the parse. Each
+/// evaluation may make `eval.max_made` of text and lists, and a style can
+/// have a fold in each layer, so without this a style of 127 KB kept 55 MB.
+pub const Folds = struct {
+    /// A fold makes its values here, and gives the memory back at its end.
+    scratch: std.mem.Allocator,
+    /// The bytes that the results of the folds may still take in the arena.
+    /// A fold whose result has no room stays an expression: it gives the
+    /// same value at each evaluation, with the limit of an evaluation.
+    room: usize,
+
+    /// The least room of a style, and the room of one call that sets a
+    /// property or a filter.
+    pub const least_room: usize = 1 << 20;
+
+    /// The room for a style of `text_len` bytes. A result is made of the
+    /// text of the style, so four times its length is far above what a
+    /// style needs that doubles nothing.
+    pub fn roomFor(text_len: usize) usize {
+        return @max(least_room, text_len *| 4);
+    }
+};
+
 const Parser = struct {
     arena: std.mem.Allocator,
     scope: std.ArrayList(Binding),
+    /// Null for a caller with no limit: each fold then works in the arena.
+    folds: ?*Folds = null,
     /// The place in `scope` that each name in it has now.
     nearest: std.StringHashMapUnmanaged(u32) = .empty,
 
@@ -473,12 +500,25 @@ const Parser = struct {
         if (e.* == .literal) return e;
         const eval_mod = @import("eval.zig");
         var ctx = eval_mod.Context{};
-        const v = eval_mod.eval(p.arena, e, &ctx) catch |err| switch (err) {
+        const f = p.folds orelse {
+            const v = eval_mod.eval(p.arena, e, &ctx) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Eval => return if (fatal) error.InvalidExpression else e,
+            };
+            const lit = p.arena.create(Expr) catch return e;
+            lit.* = .{ .literal = v };
+            return lit;
+        };
+        var work = std.heap.ArenaAllocator.init(f.scratch);
+        defer work.deinit();
+        const v = eval_mod.eval(work.allocator(), e, &ctx) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Eval => return if (fatal) error.InvalidExpression else e,
         };
-        const lit = p.arena.create(Expr) catch return e;
-        lit.* = .{ .literal = v };
+        const size = v.sizeWithin(f.room) orelse return e;
+        const lit = try p.arena.create(Expr);
+        lit.* = .{ .literal = try v.copy(p.arena) };
+        f.room -= size;
         return lit;
     }
 
@@ -1410,6 +1450,22 @@ pub fn parse(arena: std.mem.Allocator, j: std.json.Value) ParseError!Parsed {
 /// ["interpolate"] curve.
 pub fn parseWithType(arena: std.mem.Allocator, j: std.json.Value, expected: ?tc.Type) ParseError!Parsed {
     var p = Parser{ .arena = arena, .scope = .empty };
+    const r = try p.parseJson(j, .{ .ty = expected });
+    if (r.deps.zoom and findZoomCurve(r.e) != .curve) return error.InvalidExpression;
+    return .{ .root = try p.fold(r.e, r.deps, r.rc), .deps = r.deps, .ty = r.ty };
+}
+
+/// `parse` for a style: the folds work in `folds.scratch`, and their
+/// results take their room from `folds.room`.
+pub fn parseIn(arena: std.mem.Allocator, j: std.json.Value, folds: *Folds) ParseError!Parsed {
+    var p = Parser{ .arena = arena, .scope = .empty, .folds = folds };
+    const r = try p.parseJson(j, .{});
+    return .{ .root = try p.fold(r.e, r.deps, r.rc), .deps = r.deps, .ty = r.ty };
+}
+
+/// `parseWithType` for a style, with the folds as in `parseIn`.
+pub fn parseWithTypeIn(arena: std.mem.Allocator, j: std.json.Value, expected: ?tc.Type, folds: *Folds) ParseError!Parsed {
+    var p = Parser{ .arena = arena, .scope = .empty, .folds = folds };
     const r = try p.parseJson(j, .{ .ty = expected });
     if (r.deps.zoom and findZoomCurve(r.e) != .curve) return error.InvalidExpression;
     return .{ .root = try p.fold(r.e, r.deps, r.rc), .deps = r.deps, .ty = r.ty };

@@ -95,6 +95,54 @@ pub const Value = union(enum) {
         };
     }
 
+    /// The bytes that a copy of this value takes beside the value itself:
+    /// its text, the places of its lists, and the same for what is in them.
+    /// Null when that is more than `most`. The walk ends there, so a list
+    /// that holds one list many times costs no more steps than `most`.
+    pub fn sizeWithin(self: Value, most: usize) ?usize {
+        var left = most;
+        return if (self.take(&left)) most - left else null;
+    }
+
+    fn take(self: Value, left: *usize) bool {
+        const n = switch (self) {
+            .string => |s| s.len,
+            .array => |items| items.len * @sizeOf(Value),
+            .object => |entries| entries.len * @sizeOf(Entry),
+            else => 0,
+        };
+        if (n > left.*) return false;
+        left.* -= n;
+        switch (self) {
+            .array => |items| for (items) |it| if (!it.take(left)) return false,
+            .object => |entries| for (entries) |e| {
+                if (e.key.len > left.*) return false;
+                left.* -= e.key.len;
+                if (!e.value.take(left)) return false;
+            },
+            else => {},
+        }
+        return true;
+    }
+
+    /// A copy that shares no memory with this value.
+    pub fn copy(self: Value, alloc: std.mem.Allocator) std.mem.Allocator.Error!Value {
+        return switch (self) {
+            .string => |s| .{ .string = try alloc.dupe(u8, s) },
+            .array => |items| blk: {
+                const out = try alloc.alloc(Value, items.len);
+                for (items, out) |it, *o| o.* = try it.copy(alloc);
+                break :blk .{ .array = out };
+            },
+            .object => |entries| blk: {
+                const out = try alloc.alloc(Entry, entries.len);
+                for (entries, out) |e, *o| o.* = .{ .key = try alloc.dupe(u8, e.key), .value = try e.value.copy(alloc) };
+                break :blk .{ .object = out };
+            },
+            else => self,
+        };
+    }
+
     /// `to-boolean`: "" , 0, NaN, null and false are false; everything else
     /// is true. Never errors.
     pub fn truthy(self: Value) bool {
