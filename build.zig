@@ -73,6 +73,14 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
 
+    // And for the shared library, which names the loader too (below).
+    const shared_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
     // libwebp, when the host has it. Optional on purpose: charttable's own
     // PNG reader covers what tile servers usually send, and a hard
     // dependency would land on every embedder. Tile servers that serve WebP
@@ -168,9 +176,9 @@ pub fn build(b: *std.Build) void {
         c_created[i] = tc.createModule();
     };
 
-    // Both modules take the same configuration. Only the test module names the
-    // Vulkan loader (below), so no artifact a consumer takes away carries it.
-    for ([_]*std.Build.Module{ mod, test_mod }) |m| {
+    // All modules take the same configuration. The one of the archive does not
+    // name the Vulkan loader.
+    for ([_]*std.Build.Module{ mod, test_mod, shared_mod }) |m| {
         for (c_mods, c_created) |e, cm| if (cm) |x| m.addImport(e[0], x);
         if (android) {
             // bionic's nullability-on-array declarations ("const struct timeval
@@ -337,15 +345,34 @@ pub fn build(b: *std.Build) void {
     // link, so it fails where the archive still builds — a target with no
     // dynamic linker, for one.
     //
-    // A cross build leaves the Vulkan loader undefined, as the archive does: the
-    // library draws through whichever loader the process already holds, and that
-    // is what lets one build serve every window system.
+    // On Linux it names the Vulkan loader, `libvulkan.so.1`, so a program links
+    // with `-lcharttable` alone. The name comes from an empty library, as a
+    // cross build has no loader of its target.
+    if (use_vk and !android and target.result.os.tag == .linux) {
+        const loader = b.addLibrary(.{
+            .name = "vulkan",
+            .linkage = .dynamic,
+            .version = .{ .major = 1, .minor = 0, .patch = 0 },
+            .root_module = b.createModule(.{
+                .root_source_file = b.addWriteFiles().add("vulkan.zig", ""),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        const dir = b.addWriteFiles();
+        _ = dir.addCopyFile(loader.getEmittedBin(), "libvulkan.so");
+        shared_mod.addLibraryPath(dir.getDirectory());
+        // `needed` keeps the name, although the empty library gives no symbol.
+        shared_mod.linkSystemLibrary("vulkan", .{ .needed = true, .use_pkg_config = .no });
+    }
     const shared = b.addLibrary(.{
         .name = "charttable",
-        .root_module = mod,
+        .root_module = shared_mod,
         .linkage = .dynamic,
         .version = semver,
     });
+    // No search path of this build in the library.
+    shared.each_lib_rpath = false;
     // Room in the Mach-O header for a longer install name. Zig writes
     // `@rpath/libcharttable.dylib` as the id, and a package manager rewrites
     // that to the absolute path it installed to, which is far longer.
@@ -354,7 +381,12 @@ pub fn build(b: *std.Build) void {
     if (apple) shared.headerpad_max_install_names = true;
 
     const shared_step = b.step("shared", "Build the shared library + C header");
-    shared_step.dependOn(&b.addInstallArtifact(shared, .{}).step);
+    // On Windows the archive has the name charttable.lib, so the import library
+    // of the DLL is charttable.dll.lib.
+    shared_step.dependOn(&b.addInstallArtifact(shared, .{
+        .implib_dir = if (windows) .disabled else .default,
+    }).step);
+    if (windows) shared_step.dependOn(&b.addInstallLibFile(shared.getEmittedImplib(), "charttable.dll.lib").step);
     shared_step.dependOn(&header.step);
 
     // `zig build example -Dtile57=<path>` — the macOS demo.
@@ -407,7 +439,7 @@ pub fn build(b: *std.Build) void {
     // it names the loader here. An android cross-build is the exception: it has
     // no -lvulkan to find, and its tests never run. The D3D12 backend links
     // nothing.
-    if (use_vk and !android) test_mod.linkSystemLibrary("vulkan", .{});
+    if (use_vk and !android) test_mod.linkSystemLibrary(if (windows) "vulkan-1" else "vulkan", .{});
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
 }

@@ -105,7 +105,7 @@ In a checkout of charttable, after `zig build shared`, on macOS or on Linux with
 cc -I include first.c -L zig-out/lib -lcharttable -Wl,-rpath,"$PWD/zig-out/lib" -o first
 ```
 
-With the Vulkan library of Linux, add `-lvulkan` to the end of the command. For a library from Homebrew or from a release, use the paths of [Installation](installation.md#link-your-program). The program also works with v0.4.0.
+For a library from Homebrew or from a release, use the paths of [Installation](installation.md#link-your-program). The program also works with v0.4.0.
 
 ```console
 $ ./first

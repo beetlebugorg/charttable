@@ -880,7 +880,12 @@ pub fn buildSceneWithRasters(
                 continue;
             },
             .raster => {
-                try layoutRasterLayer(arena, sl, layer_i, rasters, view, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges);
+                var bright: f64 = 1;
+                if (resolveProp(sl, "raster-brightness-max")) |pv| switch (evalProp(arena, pv, &ctx, .{ .number = 1 }, &out.eval_errors)) {
+                    .number => |n| bright = n,
+                    else => {},
+                };
+                try layoutRasterLayer(arena, sl, layer_i, rasters, view, bright, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges);
                 continue;
             },
         }
@@ -1437,6 +1442,8 @@ fn layoutRasterLayer(
     layer_i: usize,
     rasters: []const RasterTile,
     view: View,
+    /// raster-brightness-max: each color of the picture times this.
+    bright: f64,
     depth: f32,
     quads: *std.ArrayList(types.Quad),
     quad_paint: *std.ArrayList(types.PaintVertex),
@@ -1445,6 +1452,7 @@ fn layoutRasterLayer(
     ranges: *std.ArrayList(types.Range),
 ) !void {
     const want_source = sl.source orelse return;
+    const lum: u8 = @intFromFloat(@round(std.math.clamp(bright, 0, 1) * 255));
     for (rasters) |rt| {
         if (!std.mem.eql(u8, rt.source, want_source)) continue;
         if (rt.w == 0 or rt.h == 0) continue;
@@ -1483,7 +1491,7 @@ fn layoutRasterLayer(
                 .tangent_q = 0,
                 .depth = depth,
             });
-            quad_paint.appendAssumeCapacity(.{ .color = .{ 255, 255, 255, alpha } });
+            quad_paint.appendAssumeCapacity(.{ .color = .{ lum, lum, lum, alpha } });
         }
         if (rt.fade != .none) try fades.append(arena, .{ .first = first, .count = 6, .dir = rt.fade });
         try ranges.append(arena, .{
@@ -2700,6 +2708,26 @@ test "buildSceneWithRasters: fade roles bake start alphas and record spans" {
     try std.testing.expectEqual(@as(u8, 0), b.quad_paint[6].color[3]);
     // The unmarked tile is plain opaque and in no span.
     try std.testing.expectEqual(@as(u8, 255), b.quad_paint[12].color[3]);
+}
+
+test "buildSceneWithRasters: raster-brightness-max dims the colors and not the alpha" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const img = try a.alloc(u8, 4 * 4 * 4);
+    @memset(img, 200);
+    const rasters = [_]RasterTile{.{ .id = .{ .z = 13, .x = 100, .y = 200 }, .source = "photo", .w = 4, .h = 4, .rgba = img }};
+    for ([_]struct { []const u8, u8 }{ .{ "{}", 255 }, .{ "{\"raster-brightness-max\": 0.2}", 51 }, .{ "{\"raster-brightness-max\": 7}", 255 }, .{ "{\"raster-brightness-max\": -1}", 0 } }) |c| {
+        const json = try std.fmt.allocPrint(a,
+            \\{{"version": 8, "sources": {{"photo": {{"type": "raster", "tiles": ["x/{{z}}/{{x}}/{{y}}"]}}}},
+            \\ "layers": [{{"id": "picture", "type": "raster", "source": "photo", "paint": {s}}}]}}
+        , .{c[0]});
+        var style = try styles.parse(std.testing.allocator, json);
+        defer style.deinit();
+        const b = try buildSceneWithRasters(a, &style, &.{}, &rasters, .{ .zoom = 13, .origin = .{ .x = 0, .y = 0 } }, .{});
+        try std.testing.expectEqual(@as(usize, 6), b.quad_paint.len);
+        for (b.quad_paint) |p| try std.testing.expectEqual([4]u8{ c[1], c[1], c[1], 255 }, p.color);
+    }
 }
 
 test "concatScenes: per-tile geometry plus a global symbol pass equals one build" {

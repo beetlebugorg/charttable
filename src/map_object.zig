@@ -94,6 +94,11 @@ pub const FADE_UPDATES: u32 = 15;
 /// per deadline, until the set completes and the final swap lands.
 pub const SUPPLY_WAIT: u32 = 45;
 
+/// The same wait while the picture on the screen is whole and covers the view:
+/// about five seconds. That picture is of another zoom, and it is true. One
+/// with tiles missing shows the background where a chart is.
+pub const COVERED_WAIT: u32 = 300;
+
 pub const Options = struct {
     cache: caches.Options = .{},
     overscan: f64 = OVERSCAN,
@@ -321,6 +326,10 @@ pub const Map = struct {
     /// Updates spent waiting on tile supply for the next rebuild
     /// (SUPPLY_WAIT). Reset whenever a build starts.
     supply_wait: u32 = 0,
+    /// The scene on the screen was built with tiles missing, and the same of
+    /// the build in flight.
+    scene_holes: bool = true,
+    build_holes: bool = true,
     /// The picture on the screen still has tiles of a source that went. The
     /// next scene must not wait for new tiles then: a slow or dead network
     /// would leave the old chart up under the name of the new one.
@@ -422,6 +431,10 @@ pub const Map = struct {
         if (self.style) |*s| s.deinit();
         self.style = parsed;
         self.style_generation += 1;
+        // The picture has the old style, such as another safety contour or the
+        // colors of the day, so it does not wait long for its tiles.
+        self.scene_holes = true;
+        self.build_holes = true;
         self.dirty = true;
     }
 
@@ -453,6 +466,9 @@ pub const Map = struct {
         const owned = try self.gpa.dupe(u8, name);
         errdefer self.gpa.free(owned);
         try self.bound.append(self.gpa, .{ .name = owned, .index = idx });
+        // The picture has nothing of it yet, so its first tiles do not wait long.
+        self.scene_holes = true;
+        self.build_holes = true;
         self.dirty = true;
         return idx;
     }
@@ -839,7 +855,8 @@ pub const Map = struct {
         // complete set means one swap per level instead of a dozen, and the
         // scene already on screen keeps projecting correctly meanwhile.
         //
-        // But only up to SUPPLY_WAIT. On a slow source the complete set is
+        // But only up to SUPPLY_WAIT, or COVERED_WAIT while a whole picture
+        // covers the view. On a slow source the complete set is
         // tens of seconds away, and one stalled tile must not make the zoom
         // look dead the whole time. Past the deadline the scene adopts what
         // is here — at most one adoption per deadline, so slow supply fills
@@ -860,7 +877,8 @@ pub const Map = struct {
                 // could never be reached.
                 const answered = self.wanted.items.len - pending;
                 const enough = answered * 2 >= self.wanted.items.len;
-                if (!self.source_gone and (self.supply_wait <= SUPPLY_WAIT or !enough)) {
+                const wait = if (!self.scene_holes and self.coverageHolds()) COVERED_WAIT else SUPPLY_WAIT;
+                if (!self.source_gone and (self.supply_wait <= wait or !enough)) {
                     if (tr) self.traceLine("await-tiles", @intCast(have.items.len));
                     return tick;
                 }
@@ -1563,6 +1581,7 @@ pub const Map = struct {
         try self.build_have.appendSlice(self.gpa, have);
         try self.chooseFades(have);
         self.supply_wait = 0;
+        self.build_holes = self.pendingWanted() > 0;
         self.build_style = style;
         self.build_in = self.buildInputs();
         self.staged = .{};
@@ -1967,6 +1986,7 @@ pub const Map = struct {
             return;
         }
         self.built = st.built;
+        self.scene_holes = self.build_holes;
         // No tile lands during a build, so this scene has none of these.
         self.cache.freeRetired();
         self.source_gone = false;
@@ -3148,6 +3168,13 @@ test "Map: one stalled tile stops holding the level back after the supply deadli
         @import("util/lock.zig").sleepMs(1);
     }
     try testing.expectEqual(gen13, m.scene_generation); // still waiting: no half-built swap yet
+    // The picture of the level before is whole and covers the view, so it stays.
+    while (spins < SUPPLY_WAIT * 3) : (spins += 1) {
+        _ = try m.update();
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expect(m.coverageHolds());
+    try testing.expectEqual(gen13, m.scene_generation);
 
     // ...but not forever. Past the deadline the level adopts without the
     // straggler, and the map honestly stays busy for the tail.
@@ -3158,6 +3185,7 @@ test "Map: one stalled tile stops holding the level back after the supply deadli
     }
     try testing.expect(m.scene_generation > gen13);
     try testing.expect(m.pendingWanted() > 0);
+    try testing.expect(m.scene_holes);
     try testing.expect(!m.idle());
 
     // The straggler lands, and the final complete swap follows.
@@ -3165,6 +3193,34 @@ test "Map: one stalled tile stops holding the level back after the supply deadli
     try settle(&m);
     try testing.expectEqual(@as(usize, 0), m.pendingWanted());
     try testing.expectEqual(m.wanted.items.len, m.resident.items.len);
+}
+
+test "Map: a new style does not wait long for a stalled tile" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StragglerSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(16));
+    m.setViewport(512, 512);
+    m.setView(-76.4767, 38.9763, 13);
+    try settle(&m);
+    const gen = m.scene_generation;
+
+    stub.hold.store(true, .release);
+    defer stub.hold.store(false, .release);
+    m.setView(-76.4767, 38.9763, 14);
+    try m.setStyleJson(test_style);
+    // Half of the tiles must be there too, so the time is not exact.
+    var updates: u32 = 0;
+    while (m.scene_generation == gen and updates < COVERED_WAIT) : (updates += 1) {
+        _ = try m.update();
+        @import("util/lock.zig").sleepMs(2);
+    }
+    try testing.expect(m.pendingWanted() > 0);
+    try testing.expect(updates < SUPPLY_WAIT * 3);
 }
 
 test "Map: a raster level swap cross-fades instead of snapping" {

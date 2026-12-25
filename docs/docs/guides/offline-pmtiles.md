@@ -87,8 +87,6 @@ Build it in a checkout of charttable on macOS or Linux, after `zig build shared`
 cc -Iinclude archive.c -Lzig-out/lib -lcharttable -Wl,-rpath,"$PWD/zig-out/lib" -o archive
 ```
 
-On Linux with the Vulkan library, add `-lvulkan` ([issue 16](https://github.com/beetlebugorg/charttable/issues/16)).
-
 A style for an archive with a layer `land`, `style.json`:
 
 ```json
@@ -144,8 +142,7 @@ In the example, `overview.pmtiles` has the zooms 0 to 3, and `detail.pmtiles` ha
 
 | Problem | Cause |
 |---|---|
-| The map has only the background color. | The `source-layer` is not in the archive, a filter rejects the features, or the view is outside the bounds. |
-| The map is white, with no `background` color. | No vector tile of the view decoded: the compression is brotli or zstd, the archive has raster tiles, or the view has no tiles ([issue 14](https://github.com/beetlebugorg/charttable/issues/14)). |
+| The map has only the background color. | The `source-layer` is not in the archive, a filter rejects the features, or the view is outside the bounds. No tile decoded: the compression is brotli or zstd, or the archive has raster tiles. |
 | A label does not show. | The host gave no glyphs. |
 
 [Troubleshoot](troubleshoot.md) has more.

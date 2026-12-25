@@ -138,8 +138,6 @@ In the checkout of charttable:
 cc -Wall -I include view.c -L zig-out/lib -lcharttable -Wl,-rpath,"$PWD/zig-out/lib" -o view
 ```
 
-On Linux with the Vulkan library, add `-lvulkan` to the end.
-
 The arguments are the style, the name of the source, the archive, and the view. The output here has fewer properties than the real one:
 
 ```console

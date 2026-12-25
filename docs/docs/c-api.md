@@ -174,7 +174,3 @@ charttable_attach_surface(map, CHARTTABLE_NATIVE_X11_WINDOW, &x11, width_px, hei
 ## Resource status
 
 The argument `status` of `charttable_resource_respond` is `CHARTTABLE_RESOURCE_OK` (0), `CHARTTABLE_RESOURCE_EMPTY` (1), or `CHARTTABLE_RESOURCE_FAILED` (2). The [entry of the function](https://beetlebug.org/charttable/reference/charttable_resource_respond/) has the meaning of each one.
-
-## An export with no declaration
-
-The library exports `charttable_source_archive_count`, and the header does not declare it ([issue 17](https://github.com/beetlebugorg/charttable/issues/17)). It is not a part of the API.

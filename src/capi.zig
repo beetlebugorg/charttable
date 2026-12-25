@@ -1179,6 +1179,8 @@ export fn charttable_snapshot_rgba(h: ?*anyopaque, dst: [*]u8, len: usize) callc
     const need = @as(usize, g.width) * g.height * 4;
     if (len < need) return ERR_ARG;
     _ = self.m.update() catch return ERR_MEMORY;
+    // Before the first scene there is no picture and no background color.
+    if (self.m.scene() == null) self.m.waitForBuild();
     flushPendingImages(self);
     collectMissing(self);
     syncAtlases(self);
@@ -1856,6 +1858,24 @@ test "capi: an OpenGL ES host context draws through charttable_render_gles" {
         try testing.expectEqual(OK, charttable_snapshot_rgba(h, &snap, snap.len));
         try testing.expectEqualSlices(u8, &want, snap[0..4]);
         try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, host.pixel(10, 10));
+    }
+}
+
+test "capi: a snapshot right after the first style has its background" {
+    if (!gpu.renders) return error.SkipZigTest;
+    const red_style =
+        \\{"version":8,"sources":{},"layers":[
+        \\ {"id":"bg","type":"background","paint":{"background-color":"#ff0000"}}]}
+    ;
+    for (0..20) |_| {
+        const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+        defer charttable_close(h);
+        if (charttable_attach_surface(h, 0, null, 32, 32) != OK) return error.SkipZigTest;
+        _ = charttable_resize(h, 32, 32);
+        try testing.expectEqual(OK, charttable_set_style_json(h, red_style.ptr, red_style.len));
+        var px: [32 * 32 * 4]u8 = undefined;
+        try testing.expectEqual(OK, charttable_snapshot_rgba(h, &px, px.len));
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, px[0..4]);
     }
 }
 
