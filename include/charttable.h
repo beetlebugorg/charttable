@@ -190,6 +190,9 @@ const char *charttable_style_diagnostics(charttable *, size_t *out_len);
 int charttable_add_source_pmtiles(charttable *, const char *name,
                                   const char *path);
 
+/* How many archives the source `name` has now. 0 for a name with no archive. */
+uint32_t charttable_source_archive_count(charttable *, const char *name);
+
 /* Set one paint property from a JSON fragment ("#ff0000", 0.5, or a whole
  * expression). A color or opacity the layer applies uniformly refills the
  * paint stream and never re-lays-out: returns 1 when it was served that way,
@@ -437,7 +440,8 @@ int charttable_render_gles(charttable *, const charttable_gles_target *target);
 
 /* Render offscreen and copy RGBA8 (top-down, w*h*4) into dst. w and h are the
  * size of the surface in pixels. It draws the scene that is ready: tick until
- * charttable_idle returns 1 first. */
+ * charttable_idle returns 1 first. With no scene yet, it waits for the first
+ * one, which can have the background alone. */
 int charttable_snapshot_rgba(charttable *, uint8_t *dst, size_t len);
 
 #ifdef __cplusplus

@@ -40,9 +40,6 @@ jobs:
       # it and the shared library stamps it into its soname. The build refuses a
       # tag that is not a semantic version.
       #
-      # Two prefixes: on Windows the static archive and the DLL's import library
-      # are both charttable.lib, so one prefix loses the archive.
-      #
       # -Dcodec-source everywhere, so every released library carries its own
       # libwebp and libpng rather than hunting for them on the target machine.
       - name: Build

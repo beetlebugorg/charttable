@@ -19,8 +19,6 @@ Then compile a program with the paths of Homebrew:
 cc -I"$(brew --prefix)/include" first.c -L"$(brew --prefix)/lib" -lcharttable -o first
 ```
 
-On Linux, add `-lvulkan` ([Link your program](#link-your-program)).
-
 ## Download a release
 
 Each [release](https://github.com/beetlebugorg/charttable/releases) has an archive for each platform, `charttable-VERSION-TARGET.tar.gz`, and a `.zip` for Windows:
@@ -84,7 +82,7 @@ The first build downloads the sources of libwebp, libpng, and zlib, and compiles
 | `zig build` | The static library `zig-out/lib/libcharttable.a` and the header `zig-out/include/charttable.h`. |
 | `zig build shared` | The shared library in `zig-out/lib/`, and the header. |
 
-On Windows, `zig build` and `zig build shared` write two different files with the same name, `charttable.lib` ([issue 19](https://github.com/beetlebugorg/charttable/issues/19)). Give each command its own folder: `zig build -p out/static` and `zig build shared -p out/shared`.
+On Windows, `zig build` writes the static library `charttable.lib`, and `zig build shared` writes `charttable.dll` with its import library `charttable.dll.lib`.
 
 To run the tests, use `zig build test`. On Linux, the tests need the Vulkan loader for the link: the package `libvulkan-dev` on Debian and Ubuntu.
 
@@ -120,7 +118,7 @@ zig build shared -Dtarget=x86_64-linux-gnu -Doptimize=fast
 | Platform | What to link |
 |---|---|
 | macOS | The shared library. The linker of Apple can reject the static one: v0.4.0 fails with `64-bit mach-o not 8-byte aligned` and undefined symbols ([issue 15](https://github.com/beetlebugorg/charttable/issues/15)). |
-| Linux with Vulkan | `-lcharttable -lvulkan`. The library does not name the Vulkan loader itself ([issue 16](https://github.com/beetlebugorg/charttable/issues/16)). On Debian and Ubuntu, the loader for the link is in `libvulkan-dev`. |
+| Linux with Vulkan | `-lcharttable`. The shared library names the Vulkan loader, `libvulkan.so.1`, and the package `libvulkan1` on Debian and Ubuntu has it. With the static library, or with v0.4.0, add `-lvulkan` from `libvulkan-dev`. |
 | Linux with OpenGL ES | `-lcharttable`. The library loads the GL functions at run time. |
 | Windows | The import library of the DLL. D3D12 needs no other library at link time. |
 

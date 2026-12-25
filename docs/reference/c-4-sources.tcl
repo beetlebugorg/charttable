@@ -44,6 +44,21 @@ command charttable_add_source_pmtiles {
     }
 }
 
+command charttable_source_archive_count {
+    group {c:Sources}
+    synopsis {uint32_t charttable_source_archive_count(charttable *, const char *name);}
+    summary {Gives the number of PMTiles archives of a source.}
+    description {
+        Each `charttable_add_source_pmtiles` with the name adds one. A host can show this number, such as "12 charts".
+    }
+    argument name { summary {The name of the source in the style.} }
+    returns {The number of archives. 0 for a name with no archive, and for a NULL handle.}
+    code c {
+        printf("%u archives\n", charttable_source_archive_count(ct, "osm"));
+    }
+    see {charttable_add_source_pmtiles charttable_remove_source}
+}
+
 command charttable_add_source_provided {
     group {c:Sources}
     synopsis {int charttable_add_source_provided(charttable *, const char *name);}

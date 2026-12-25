@@ -85,8 +85,6 @@ cc -Iinclude tiles.c -Lzig-out/lib -lcharttable -Wl,-rpath,"$PWD/zig-out/lib" -o
 ./tiles
 ```
 
-On Linux with the Vulkan library, add `-lvulkan` ([issue 16](https://github.com/beetlebugorg/charttable/issues/16)).
-
 The order of the requests can change. The last lines are always these:
 
 ```text

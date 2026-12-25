@@ -67,7 +67,6 @@ When there is no diagnostic, look for these causes:
 - **The map is idle, but vector tiles do not show.** The tiles did not decode, and `charttable_failed_tiles` gives their number. The body of an answer must have no gzip compression. For MLT tiles, the source of the style needs `"encoding": "mlt"`.
 - **The map is idle, but raster tiles do not show.** The tiles can be JPEG, and `charttable_failed_tiles` gives their number. A tile of another format, such as JPEG, needs [a decoder of the host](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/). A PMTiles archive of raster tiles does not draw through `charttable_add_source_pmtiles`: give its tiles through the callback.
 - **The map asks for tiles that do not exist.** The options have a wrong `maxzoom`. A struct with only zeros has the highest zoom 0. When the style has a source of this name, the `maxzoom` of the style is used. Add the source after the style.
-- **The background color is missing.** The frame is white, or `#93aebb`. The map draws its `background` layer only when the view has a decoded vector tile. Wait for `charttable_idle`, and give the map a source with data in the view. This is issue [#14](https://github.com/beetlebugorg/charttable/issues/14).
 
 ## Icons and text do not draw
 
@@ -96,9 +95,8 @@ When there is no diagnostic, look for these causes:
 | Fault | Cause | Fix |
 |---|---|---|
 | macOS: `64-bit mach-o not 8-byte aligned`, then undefined `charttable_*` symbols | Issue [#15](https://github.com/beetlebugorg/charttable/issues/15). | Link `libcharttable.dylib`, from `zig build shared`. |
-| Linux: undefined `vk*` symbols | Issue [#16](https://github.com/beetlebugorg/charttable/issues/16). | Add `-lvulkan` to the link command. |
-| Windows: `unable to find dynamic system library 'vulkan'` in the tests | Issue [#18](https://github.com/beetlebugorg/charttable/issues/18). | Build with no `-Dgpu=vk`. |
-| Windows: `charttable.lib` is an import library, and the static library is gone | Issue [#19](https://github.com/beetlebugorg/charttable/issues/19). | Build `lib` and `shared` with a different `--prefix` for each. |
+| Linux: undefined `vk*` symbols | The static library does not name the Vulkan loader. | Add `-lvulkan` to the link command, or link the shared library. |
+| Windows: `unable to find dynamic system library 'vulkan-1'` in the tests | `-Dgpu=vk` needs the import library of the Vulkan SDK. | Install the SDK, or build with no `-Dgpu=vk`. |
 
 ## Report a fault
 
