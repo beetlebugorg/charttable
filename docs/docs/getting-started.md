@@ -99,7 +99,13 @@ int main(void) {
 
 ## Compile and run
 
-In a checkout of charttable, after `zig build shared`, on macOS or on Linux with a library of `-Dgpu=gles`:
+On Linux, the library draws with Vulkan, and Vulkan needs a driver. On Debian and Ubuntu, `mesa-vulkan-drivers` has the drivers for the GPUs of Intel and AMD, and one that draws on the CPU. That one works on a computer with no GPU too:
+
+```sh
+sudo apt install mesa-vulkan-drivers libvulkan1
+```
+
+Save `first.c` in the checkout of charttable. Run this command there after `zig build shared`, on macOS or on Linux:
 
 ```sh
 cc -I include first.c -L zig-out/lib -lcharttable -Wl,-rpath,"$PWD/zig-out/lib" -o first
@@ -118,9 +124,9 @@ corner #a8c8dc
 middle #e8dcb0
 ```
 
-The order of the `tile` lines can change. `first.ppm` has a blue area with a square in the middle. The blue comes from the layer `sea`, and the square from the layer `land`. On macOS, `sips -s format png first.ppm --out first.png` makes a PNG file of it.
+The order of the `tile` lines can change. With Vulkan, the library also prints some lines that start with `vk:`, such as the name of the device. `first.ppm` has a blue area with a square in the middle. The blue comes from the layer `sea`, and the square from the layer `land`. On macOS, `sips -s format png first.ppm --out first.png` makes a PNG file of it. On Linux, `pnmtopng first.ppm > first.png` from the package `netpbm` does it.
 
-A computer with no GPU device gives `attach: error -5` (`CHARTTABLE_ERR_SURFACE`).
+`attach: error -5` (`CHARTTABLE_ERR_SURFACE`) means that the library found no GPU device or no driver. On Linux, install the driver from above.
 
 ## What the program does
 
