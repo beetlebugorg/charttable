@@ -82,11 +82,16 @@ pub const Layer = struct {
     /// Interned value table: features reference values by index.
     values: []const Value = &.{},
     features: []const Feature = &.{},
+    /// The place of each key in `keys`, for a layer with many of them. The
+    /// decoders make it. An expression asks for a key by name for each
+    /// feature, and a search of the list costs features * keys.
+    key_places: ?std.StringHashMapUnmanaged(u32) = null,
 
     /// Resolve a property key string to this layer's key index — do this
     /// once per (style layer × tile layer), then use `property` per feature.
     /// Linear scan: it runs once, not per feature.
     pub fn keyIndex(l: *const Layer, key: []const u8) ?u32 {
+        if (l.key_places) |*m| return m.get(key);
         for (l.keys, 0..) |k, i| {
             if (std.mem.eql(u8, k, key)) return @intCast(i);
         }
@@ -117,17 +122,34 @@ pub const Tile = struct {
     }
 };
 
+/// A list of keys up to this length is searched in order.
+const few_keys = 32;
+
+/// `Layer.key_places` for these keys, or null for a short list. The first of
+/// two equal keys counts, as in the search.
+pub fn keyPlaces(a: Allocator, keys: []const []const u8) Allocator.Error!?std.StringHashMapUnmanaged(u32) {
+    if (keys.len <= few_keys) return null;
+    var m: std.StringHashMapUnmanaged(u32) = .empty;
+    const n = std.math.cast(u32, keys.len) orelse return null;
+    try m.ensureTotalCapacity(a, n);
+    for (keys, 0..) |k, i| {
+        const gop = m.getOrPutAssumeCapacity(k);
+        if (!gop.found_existing) gop.value_ptr.* = @intCast(i);
+    }
+    return m;
+}
+
 /// Twice the signed area of a ring (shoelace). y is down, so positive is a
 /// clockwise (exterior) ring per the MVT spec, negative a hole — how a
-/// consumer groups a polygon's parts into exterior+holes. Exact in i64 for
-/// any i32 coordinates.
-pub fn ringArea2(ring: []const Point) i64 {
+/// consumer groups a polygon's parts into exterior+holes. Exact for any i32
+/// coordinates: one cross product needs 65 bits, so the sum has 128.
+pub fn ringArea2(ring: []const Point) i128 {
     if (ring.len < 3) return 0;
-    var acc: i64 = 0;
+    var acc: i128 = 0;
     var j: usize = ring.len - 1;
     for (ring, 0..) |p, i| {
         const q = ring[j];
-        acc += @as(i64, q.x) * p.y - @as(i64, p.x) * q.y;
+        acc += @as(i128, @as(i64, q.x) * p.y) - @as(i64, p.x) * q.y;
         j = i;
     }
     return acc;
@@ -232,6 +254,7 @@ fn decodeLayer(a: Allocator, data: []const u8) !Layer {
         } else try r.skip(wire);
     }
     out.keys = keys.items;
+    out.key_places = try keyPlaces(a, keys.items);
     out.values = values.items;
     const feats = try a.alloc(Feature, feat_bufs.items.len);
     for (feat_bufs.items, feats) |fb, *f| {

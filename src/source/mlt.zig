@@ -171,13 +171,20 @@ fn readVertices(a: Allocator, s: Stream) ![]i32 {
     return out;
 }
 
+/// The most PRESENT bits that one tile can have, over all columns. A run of
+/// two bytes stands for up to 1,040 bits, so a small tile can ask for a bit
+/// for each of a million features in each of ten thousand columns.
+const max_present_bits: usize = 1 << 27;
+
 /// Decode a PRESENT stream: ORC byte-RLE (header >= 128 -> literal run of
 /// 256-header bytes; < 128 -> header+3 repeats of the next byte) unpacked
 /// into LSB-first per-feature bits. `want` is the layer's feature count —
 /// anything else is malformed, which also pins the allocation size.
-fn readPresent(a: Allocator, s: Stream, want: usize) ![]bool {
-    if (s.num_values != want) return error.Malformed;
-    const out = try a.alloc(bool, s.num_values);
+/// `out` is one buffer for all columns of a layer. `left` counts down from
+/// `max_present_bits`.
+fn readPresent(s: Stream, out: []bool, left: *usize) ![]const bool {
+    if (s.num_values != out.len or out.len > left.*) return error.Malformed;
+    left.* -= out.len;
     var r = Reader{ .buf = s.data };
     var bit: usize = 0;
     while (bit < out.len) {
@@ -217,14 +224,15 @@ const Col = struct { kind: Kind, nullable: bool, key: []const u8 };
 pub fn decode(a: Allocator, data: []const u8) !mvt.Tile {
     var layers = std.ArrayList(mvt.Layer).empty;
     var top = Reader{ .buf = data };
+    var bits_left = max_present_bits;
     while (top.pos < data.len) {
         const block = try top.bytes(try top.varint());
-        try layers.append(a, try decodeBlock(a, block));
+        try layers.append(a, try decodeBlock(a, block, &bits_left));
     }
     return .{ .layers = layers.items };
 }
 
-fn decodeBlock(a: Allocator, block: []const u8) !mvt.Layer {
+fn decodeBlock(a: Allocator, block: []const u8, bits_left: *usize) !mvt.Layer {
     var r = Reader{ .buf = block };
     if ((try r.varint()) != 1) return error.Malformed; // tag = 1 (embedded metadata)
 
@@ -333,6 +341,11 @@ fn decodeBlock(a: Allocator, block: []const u8) !mvt.Layer {
     const tagbuf = try a.alloc(std.ArrayList(u32), feats.len);
     for (tagbuf) |*tb| tb.* = .empty;
 
+    const any_nullable = for (cols.items) |c| {
+        if (c.nullable) break true;
+    } else false;
+    const present_buf = try a.alloc(bool, if (any_nullable) feats.len else 0);
+
     for (cols.items, 0..) |col, ci| {
         const ckey: u32 = @intCast(ci); // cols.len <= block bytes / 2, fits easily
         if (col.kind == .string) {
@@ -340,7 +353,7 @@ fn decodeBlock(a: Allocator, block: []const u8) !mvt.Layer {
             var present: ?[]const bool = null;
             if (col.nullable) {
                 if (nstreams == 0) return error.Malformed;
-                present = try readPresent(a, try readStream(&r), feats.len);
+                present = try readPresent(try readStream(&r), present_buf, bits_left);
                 nstreams -= 1;
             }
             if (nstreams == 3) { // dictionary: dict lengths + dict bytes + offsets
@@ -373,7 +386,7 @@ fn decodeBlock(a: Allocator, block: []const u8) !mvt.Layer {
             // Numeric: no stream-count prefix (hasStreamCount is false for
             // scalars) — an optional PRESENT stream, then one DATA stream.
             var present: ?[]const bool = null;
-            if (col.nullable) present = try readPresent(a, try readStream(&r), feats.len);
+            if (col.nullable) present = try readPresent(try readStream(&r), present_buf, bits_left);
             const s = try readStream(&r);
             switch (col.kind) {
                 // Cap counts against the stream's bytes before decoding:
@@ -407,6 +420,7 @@ fn decodeBlock(a: Allocator, block: []const u8) !mvt.Layer {
         .name = name,
         .extent = extent,
         .keys = keys,
+        .key_places = try mvt.keyPlaces(a, keys),
         .values = values.items,
         .features = feats,
     };
