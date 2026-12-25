@@ -153,8 +153,13 @@ pub fn build(b: *std.Build) void {
         tc.defineCMacro("_Nonnull", "");
         tc.defineCMacro("_Nullable", "");
         tc.defineCMacro("_Null_unspecified", "");
+        // Bionic wants the API level, which the triple of translate-c lacks:
+        // clang defines this macro from a versioned triple.
+        tc.defineCMacro("__ANDROID_MIN_SDK_VERSION__", b.fmt("{d}", .{target.result.os.version_range.linux.android}));
     };
     if (sysroot_opt) |sr| for (cs) |tc| {
+        // The headers of the triple, such as asm/types.h, are in a folder of their own.
+        if (android) tc.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include", b.fmt("{s}-linux-android", .{@tagName(target.result.cpu.arch)}) }) });
         tc.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include" }) });
         if (apple) tc.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sr, "System/Library/Frameworks" }) });
     };
@@ -278,6 +283,8 @@ pub fn build(b: *std.Build) void {
         // one (Security.h -> libDER/DERItem.h) stops resolving. The host build
         // passes a sysroot on every Xcode cross build.
         if (sysroot_opt) |sr| {
+            // On Android the headers of the triple come first, as in translate-c above.
+            if (android) m.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include", b.fmt("{s}-linux-android", .{@tagName(target.result.cpu.arch)}) }) });
             m.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sr, "usr/include" }) });
             // The SDK's frameworks, for the same reason. A NATIVE macOS build
             // finds these by asking xcrun where the SDK is. Naming -Dtarget
