@@ -8,7 +8,9 @@
 # - a branch that holds the author's own signed merge lands as that merge,
 #   with no commit of the lander;
 # - a failed check keeps the branch, and main does not move;
-# - an infra fault stops the land.
+# - an infra fault stops the land;
+# - a Zig that does not run stops the land before the first check;
+# - a failure of test counts also when test fails on main.
 #
 #   tclsh tools/test/land.tcl
 
@@ -68,6 +70,13 @@ proc rebasePending {} {
     }
     g checkout -q main
 }
+
+# A Zig of our own in ZIG: `$ZIG version` of the lander runs it with sh.
+# bad makes it end with 127, as a broken link does.
+set fakezig [file join $tmp bin zig]
+proc fakeZig {code} {wfile $::fakezig "#!/bin/sh\necho 0.17.0\nexit $code\n"; if {$::tcl_platform(platform) ne "windows"} {file attributes $::fakezig -permissions 0755}}
+fakeZig 0
+set env(ZIG) $fakezig
 
 set env(CHARTTABLE_LAND_FAKE) 0
 set env(DEV_WORKTREES) $tmp
@@ -137,6 +146,28 @@ unset env(CHARTTABLE_LAND_FAKE_FAIL)
 check "infra: main does not move" [onMain src/h.zig] 0
 check "infra: the branch stays" [expr {"f-infra" in [heads]}] 1
 g push -q origin --delete land/f-infra
+
+# 6. A Zig that does not run stops the land before the first check, so a
+# failure of each check on the branch and on main never lands a branch.
+set nz [branch land/g-no-zig [list src/i.zig "// i\n"]]
+fakeZig 127
+lassign [land land/g-no-zig] rc out
+fakeZig 0
+check "no zig: main does not move" [onMain src/i.zig] 0
+check "no zig: the reason is zig" [list $rc [string match "*version* failed (exit 127)*" $out] [string match "*run 1*" $out]] {1 1 0}
+check "no zig: the branch stays" [expr {"g-no-zig" in [heads]}] 1
+g push -q origin --delete land/g-no-zig
+
+# 7. test must pass on each branch, also when it fails on main.
+set red [branch land/h-red-main [list src/j.zig "// j\n"]]
+set base [g rev-parse origin/main]
+wfile $state/main-$base.tsv "test fail\n"
+set env(CHARTTABLE_LAND_FAKE_FAIL) test
+lassign [land land/h-red-main] rc out
+unset env(CHARTTABLE_LAND_FAKE_FAIL)
+check "red main: main does not move" [onMain src/j.zig] 0
+check "red main: it says why" [string match "*test must pass on each branch*" $out] 1
+g push -q origin --delete land/h-red-main
 
 if {!$fails} {file delete -force $tmp}
 puts [expr {$fails ? "land: $fails failed" : "land: all passed"}]

@@ -58,6 +58,9 @@
 #    A failure whose log shows an infra fault (the cache, a spawn, memory)
 #    runs again one time. A second infra fault fails the land with the
 #    state infra, and infra never counts as "fails on main too".
+#    Neither does a failure of test: when it fails on main, only a branch
+#    that repairs it lands. Before the first check, the land stops when
+#    `$ZIG version` does not run.
 # 5. Fetch main again. When main moved during the checks, go back to
 #    step 2 (at most -tries times). Then fast-forward main to the tip. The
 #    lander makes no commit: each commit stays as its author signed it. When
@@ -125,6 +128,9 @@ namespace eval land {
         cross   {{} {for t in x86_64-linux-gnu aarch64-linux-gnu x86_64-windows-gnu aarch64-windows-gnu; do "$ZIG" build lib shared -Doptimize=fast -Dcodec-source -Dtarget=$t --prefix .land-cross/$t || exit 1; done; rm -rf .land-cross}}
     }
     variable always {fmt repo}
+    # A failure of test never counts as "fails on main too": with test red
+    # on main, only a branch that makes it pass lands.
+    variable mustPass {test}
 }
 
 # The regular expression of a glob: * and ? stay in one folder, ** goes
@@ -651,10 +657,15 @@ proc land::one {ref o} {
         if {[llength $infra]} {set result infra; break}
         set failed [lmap r $rows {if {[lindex $r 1] ne "fail"} continue; lindex $r 0}]
         if {[llength $failed]} {
-            set m [onMain $dir $base $failed $tag]
-            set onMain [lmap n $failed {if {[dict exists $m $n] && [dict get $m $n] eq "fail"} {set n} else continue}]
+            set soft [lmap n $failed {if {$n in $::land::mustPass} continue; set n}]
+            set m [expr {[llength $soft] ? [onMain $dir $base $soft $tag] : {}}]
+            set onMain [lmap n $soft {if {[dict exists $m $n] && [dict get $m $n] eq "fail"} {set n} else continue}]
             foreach n $failed {
-                if {[dict exists $m $n] && [dict get $m $n] eq "ok"} {puts "land: $n is ok on main [string range $base 0 9]: the branch breaks it"}
+                if {$n in $::land::mustPass} {
+                    puts "land: $n fails, and $n must pass on each branch, also when it fails on main"
+                } elseif {[dict exists $m $n] && [dict get $m $n] eq "ok"} {
+                    puts "land: $n is ok on main [string range $base 0 9]: the branch breaks it"
+                }
             }
             if {[llength $onMain] < [llength $failed]} {set result failed; break}
             puts "land: [join $onMain {, }] fails on main too: go on"
@@ -725,7 +736,19 @@ proc land::one {ref o} {
     if {!$keep && [file exists $wt]} {catch {git worktree remove --force $wt}}
 }
 
+# An error when Zig does not run: with no Zig, or a broken one, each check
+# fails on the branch and on main alike.
+proc land::program {} {
+    if {[catch {exec sh -c "[shq [zig]] version" 2>@1} out opts]} {
+        set code [lindex [dict get $opts -errorcode] end]
+        set how [expr {[string is integer -strict $code] ? "exit $code" : $code}]
+        error "`[zig] version` failed ($how): [lindex [split [string trim $out] \n] end]. Put Zig 0.17 on the PATH, or name it in ZIG"
+    }
+    puts "land: Zig [lindex [split [string trim $out] \n] 0]"
+}
+
 proc land::many {refs o} {
+    program
     set dir [file join [gitdir] charttable-land]
     file mkdir $dir
     if {[dict get $o dry]} {
