@@ -176,7 +176,12 @@ const Codepoints = struct {
     fn next(self: *Codepoints) ?u21 {
         const rest = self.text[self.i..];
         if (rest.len == 0) return null;
-        const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
+        // A byte that can start no sequence. `utf8Decode` of one such byte
+        // gives the byte itself back, so it must not get there.
+        const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch {
+            self.i += 1;
+            return std.unicode.replacement_character;
+        };
         if (n <= rest.len) {
             if (std.unicode.utf8Decode(rest[0..n])) |cp| {
                 self.i += n;
@@ -719,6 +724,26 @@ pub const Collider = struct {
 };
 
 // ---- tests -----------------------------------------------------------------
+
+test "codepoints: each broken byte is one U+FFFD, and good text is as it was" {
+    const Case = struct { bytes: []const u8, want: []const u21 };
+    const R = std.unicode.replacement_character;
+    const cases = [_]Case{
+        .{ .bytes = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x8c\x8a", .want = &.{ 'a', 0xE9, 0x20AC, 0x1F30A } },
+        .{ .bytes = "\xff", .want = &.{R} }, // can start no sequence
+        .{ .bytes = "\x80a", .want = &.{ R, 'a' } }, // a continuation byte alone
+        .{ .bytes = "\xf8\x88", .want = &.{ R, R } },
+        .{ .bytes = "\xc3", .want = &.{R} }, // cut before its second byte
+        .{ .bytes = "\xc3a", .want = &.{ R, 'a' } }, // a wrong second byte
+        .{ .bytes = "\xed\xa0\x80", .want = &.{ R, R, R } }, // a surrogate
+        .{ .bytes = "\xc0\x80", .want = &.{ R, R } }, // an overlong NUL
+    };
+    for (cases) |c| {
+        var it = Codepoints{ .text = c.bytes };
+        for (c.want) |w| try std.testing.expectEqual(@as(?u21, w), it.next());
+        try std.testing.expectEqual(@as(?u21, null), it.next());
+    }
+}
 
 test "icon quads: centered, scaled, rotated, map-aligned" {
     var quads: std.ArrayList(types.Quad) = .empty;
