@@ -153,6 +153,7 @@ The order of the `tile` lines can change. With Vulkan, the library also prints s
 
 - Draw real data: [Use the C API in a C program](guides/c-program.md) draws a PMTiles archive with your style.
 - Show the map in a window: [Draw in a window of your app](guides/embed.md).
+- Use C++, Python, Go, or Rust: [Use the C API from another language](guides/other-languages.md).
 - Use Zig: [Use charttable in a Zig program](guides/zig.md).
 - Add icons and text: [Give tiles, sprites, and glyphs](guides/resources.md).
 - When the picture is not correct: [Troubleshoot](guides/troubleshoot.md).

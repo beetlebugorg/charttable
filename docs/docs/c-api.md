@@ -2,7 +2,7 @@
 
 The library has a C API with one header, [`include/charttable.h`](https://github.com/beetlebugorg/charttable/blob/main/include/charttable.h). Each name has the prefix `charttable_` or `CHARTTABLE_`. The C API is a layer over the [Zig API](zig-api.md).
 
-The [API reference](https://beetlebug.org/charttable/reference/) has an entry for each function, with its arguments, its result, and its errors. This page has the rules that all functions use, and the types and the constants of the header. [Use the C API in a C program](guides/c-program.md) builds a full program.
+The [API reference](https://beetlebug.org/charttable/reference/) has an entry for each function, with its arguments, its result, and its errors. This page has the rules that all functions use, and the types and the constants of the header. [Use the C API in a C program](guides/c-program.md) builds a full program, and [Use the C API from another language](guides/other-languages.md) has the calls from C++, Python, Go, and Rust.
 
 The version is below 1.0, and the API can change. The names of this page are the names on the branch `main`. A release can be older: use the header of the library that you link.
 

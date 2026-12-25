@@ -35,6 +35,7 @@ pages {
     group Guides
     docs/docs/c-api.md               c-api/                 "Use the C API"
     docs/docs/guides/c-program.md    guides/c-program/      "Use the C API in a C program"
+    docs/docs/guides/other-languages.md guides/other-languages/ "Use the C API from another language"
     docs/docs/zig-api.md             zig-api/               "Use the Zig API"
     docs/docs/guides/zig.md          guides/zig/            "Use charttable in a Zig program"
     docs/docs/guides/embed.md        guides/embed/          "Draw in a window of your app"
