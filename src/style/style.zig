@@ -204,7 +204,7 @@ pub const Style = struct {
         const l = self.layerMut(layer_id) orelse return error.UnknownLayer;
         const prop = properties.find(l.kind, name) orelse return error.UnknownProperty;
         const a = self.arena.allocator();
-        var p = P{ .a = a, .diags = .empty };
+        var p = P{ .a = a, .diags = .empty, .folds = .{ .scratch = self.arena.child_allocator, .room = exprs.Folds.least_room } };
         const pv = (parsePropValue(&p, prop, layer_id, json_value) catch
             return error.OutOfMemory) orelse return error.BadValue;
         const entry = LayerProp{
@@ -239,7 +239,8 @@ pub const Style = struct {
             return;
         };
         const a = self.arena.allocator();
-        l.filter = exprs.parse(a, j) catch return error.BadValue;
+        var folds: exprs.Folds = .{ .scratch = self.arena.child_allocator, .room = exprs.Folds.least_room };
+        l.filter = exprs.parseIn(a, j, &folds) catch return error.BadValue;
     }
 
     /// The spec's `visibility` layout property, which every layer type has.
@@ -311,6 +312,9 @@ fn isExpressionJson(j: std.json.Value) bool {
 const P = struct {
     a: std.mem.Allocator,
     diags: std.ArrayList(Diagnostic) = .empty,
+    /// One for all expressions of a style, so the results of all its folds
+    /// share one limit.
+    folds: exprs.Folds,
 
     fn diag(p: *P, layer_id: []const u8, property: []const u8, comptime fmt: []const u8, args: anytype) Error!void {
         try p.diags.append(p.a, .{
@@ -395,7 +399,7 @@ fn parsePropValue(p: *P, prop: *const properties.Prop, layer_id: []const u8, j: 
         // Parse with the property's expected type: the typechecker then
         // applies the spec's coercion contexts (a constant hex string in a
         // color hole is a color literal) and rejects real mismatches.
-        const parsed = exprs.parseWithType(p.a, j, expectedType(prop)) catch |e| switch (e) {
+        const parsed = exprs.parseWithTypeIn(p.a, j, expectedType(prop), &p.folds) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidExpression => {
                 try p.diag(layer_id, prop.name, "invalid or unsupported expression — default applies", .{});
@@ -497,7 +501,7 @@ fn parseLayer(p: *P, j: std.json.Value, index: usize, seen: *std.StringArrayHash
     };
 
     if (obj.get("filter")) |fj| {
-        out.filter = exprs.parse(p.a, fj) catch |e| switch (e) {
+        out.filter = exprs.parseIn(p.a, fj, &p.folds) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidExpression => {
                 // The LAYER goes, not the filter. A missing filter admits
@@ -589,7 +593,7 @@ pub fn parse(gpa: std.mem.Allocator, json_text: []const u8) Error!Style {
     };
     if (!ok_version) return error.WrongVersion;
 
-    var p = P{ .a = a };
+    var p = P{ .a = a, .folds = .{ .scratch = gpa, .room = exprs.Folds.roomFor(json_text.len) } };
 
     var sprite: ?[]const u8 = null;
     var sheets: std.ArrayList(SpriteSheet) = .empty;
@@ -846,6 +850,53 @@ test "feature expression on a non-data-driven property degrades to default" {
     const s1 = st.layer("s1").?;
     try expectEqual(@as(f64, 250), s1.resolved("symbol-spacing").?.constant.number);
     try expect(s1.get("text-size").?.value.expression.deps.feature);
+}
+
+test "the folds of a style keep little memory, and give the same values" {
+    // Each layer makes a text of 20,000 letters from four `let`, and a list
+    // of 20,001 parts from it. The value of the property is the count.
+    const layers = 100;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(t.allocator);
+    try text.appendSlice(t.allocator, "{\"version\":8,\"sources\":{},\"layers\":[");
+    for (0..layers) |i| {
+        if (i > 0) try text.append(t.allocator, ',');
+        try text.print(t.allocator, "{{\"id\":\"l{d}\",\"type\":\"line\",\"source\":\"s\",\"paint\":{{\"line-width\":[\"length\",[\"split\",[\"let\",\"a\",\"xxxxxxxxxx\",", .{i});
+        // b is ten times a, c ten times b, and d ten times c.
+        for ("bcd", "abc") |name, of| {
+            try text.print(t.allocator, "[\"let\",\"{c}\",[\"concat\"", .{name});
+            for (0..10) |_| try text.print(t.allocator, ",[\"var\",\"{c}\"]", .{of});
+            try text.appendSlice(t.allocator, "],");
+        }
+        try text.appendSlice(t.allocator, "[\"concat\",[\"var\",\"d\"],[\"var\",\"d\"]]]]]],\"x\"]]}}");
+    }
+    try text.appendSlice(t.allocator, "]}");
+    var st = try parse(t.allocator, text.items);
+    defer st.deinit();
+    try expectEqual(@as(usize, 0), st.diagnostics.len);
+    // The first layers fold to a number. When the room of the folds is
+    // used up, a layer keeps its expression, with the same value.
+    try expectEqual(@as(f64, 20001), st.layer("l0").?.get("line-width").?.value.constant.number);
+    var constants: usize = 0;
+    const evals = @import("eval.zig");
+    for (0..layers) |i| {
+        var id: [8]u8 = undefined;
+        switch (st.layer(try std.fmt.bufPrint(&id, "l{d}", .{i})).?.get("line-width").?.value) {
+            .constant => |v| {
+                try expectEqual(@as(f64, 20001), v.number);
+                constants += 1;
+            },
+            .expression => |e| {
+                var arena = std.heap.ArenaAllocator.init(t.allocator);
+                defer arena.deinit();
+                var ctx: evals.Context = .{};
+                try expectEqual(@as(f64, 20001), (try evals.eval(arena.allocator(), e.root, &ctx)).number);
+            },
+        }
+    }
+    try expect(constants > 0);
+    // The list of one layer alone has 480 KB. A hundred of them stayed.
+    try expect(st.arena.queryCapacity() < 8 << 20);
 }
 
 test "vector and raster sources parse; unknown source types degrade" {

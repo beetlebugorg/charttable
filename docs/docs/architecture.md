@@ -129,5 +129,6 @@ A tile or a style can come from the network, so the library limits its size befo
 | Pattern cells of one scene, together with its raster tiles | 67,108,864 pixels |
 | Entries of one archive directory | 4,194,304 |
 | Text and lists that one evaluation of an expression makes | 65,536 bytes and places |
+| Values that the constant parts of the expressions of one style keep | 1 MiB, or four times the style document when that is more |
 
 The tests give cut and damaged tiles and archives to the decoders, which must give an error and not stop the program. `src/stranger_test.zig` changes true examples at random and has the worst inputs that were found. [SECURITY.md](https://github.com/beetlebugorg/charttable/blob/main/SECURITY.md) tells how to report a fault.
