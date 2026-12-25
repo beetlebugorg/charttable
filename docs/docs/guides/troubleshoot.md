@@ -96,6 +96,7 @@ When there is no diagnostic, look for these causes:
 |---|---|---|
 | macOS: `64-bit mach-o not 8-byte aligned`, then undefined `charttable_*` symbols | Issue [#15](https://github.com/beetlebugorg/charttable/issues/15). | Link `libcharttable.dylib`, from `zig build shared`. |
 | Linux: undefined `vk*` symbols | The static library does not name the Vulkan loader. | Add `-lvulkan` to the link command, or link the shared library. |
+| Linux: undefined `round`, `cos`, or `exp` | The static library uses the math library of C. | Add `-lm` after `libcharttable.a`, or link the shared library. |
 | Windows: `unable to find dynamic system library 'vulkan-1'` in the tests | `-Dgpu=vk` needs the import library of the Vulkan SDK. | Install the SDK, or build with no `-Dgpu=vk`. |
 
 ## Report a fault

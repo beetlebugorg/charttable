@@ -118,7 +118,7 @@ zig build shared -Dtarget=x86_64-linux-gnu -Doptimize=fast
 | Platform | What to link |
 |---|---|
 | macOS | The shared library. The linker of Apple can reject the static one: v0.4.0 fails with `64-bit mach-o not 8-byte aligned` and undefined symbols ([issue 15](https://github.com/beetlebugorg/charttable/issues/15)). |
-| Linux with Vulkan | `-lcharttable`. The shared library names the Vulkan loader, `libvulkan.so.1`, and the package `libvulkan1` on Debian and Ubuntu has it. With the static library, or with v0.4.0, add `-lvulkan` from `libvulkan-dev`. |
+| Linux with Vulkan | `-lcharttable`. The shared library names the Vulkan loader, `libvulkan.so.1`, and the package `libvulkan1` on Debian and Ubuntu has it. With v0.4.0, add `-lvulkan` from `libvulkan-dev`. With the static library, add `-lvulkan -lm` after it. |
 | Linux with OpenGL ES | `-lcharttable`. The library loads the GL functions at run time. |
 | Windows | The import library of the DLL. D3D12 needs no other library at link time. |
 
