@@ -301,6 +301,11 @@ uint8_t *charttable_tile_pixels(charttable_tile_image *out, uint32_t w,
 
 /* ---- images ------------------------------------------------------------- */
 
+/* An image, a sprite sheet, or a glyph sheet has at most 16,384 pixels on a
+ * side and 67,108,864 pixels in all. An index JSON has at most 16 MiB, and a
+ * PNG or a file of glyphs 32 MiB. Over a limit, a call gives
+ * CHARTTABLE_ERR_ARG and reads nothing. */
+
 /* The style's sprite sheet: MapLibre sprite index JSON + its PNG. Replaces
  * any sheet already loaded, along with runtime images added before it. */
 int charttable_set_sprite(charttable *, const char *index_json,

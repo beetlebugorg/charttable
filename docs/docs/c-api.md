@@ -88,6 +88,9 @@ Two maps are independent, so two threads can use two maps at the same time. A ma
 | Tile that the host gives | 32 MiB |
 | Side of a raster tile | 4,096 pixels |
 | Side of an image, a sprite sheet, or a glyph sheet | 16,384 pixels |
+| All pixels of an image, a sprite sheet, or a glyph sheet | 67,108,864 |
+| Index JSON of a sprite or a glyph sheet | 16 MiB |
+| PNG of a sprite sheet, and one file of glyphs | 32 MiB |
 
 `charttable_remove_source` takes a source away, and the next one gets its place.
 

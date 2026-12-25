@@ -126,6 +126,9 @@ A tile or a style can come from the network, so the library limits its size befo
 | One tile of an archive, after gzip | 32 MiB |
 | One side of a raster tile | 4,096 pixels |
 | One side of a sprite sheet or a glyph sheet | 16,384 pixels |
+| All pixels of a sprite sheet, a glyph sheet, or the atlas of the sprites | 67,108,864 |
+| The index JSON of a sprite or a glyph sheet | 16 MiB |
+| The PNG of a sprite sheet, and one file of glyphs | 32 MiB |
 | Pattern cells of one scene, together with its raster tiles | 67,108,864 pixels |
 | Entries of one archive directory | 4,194,304 |
 | Text and lists that one evaluation of an expression makes | 65,536 bytes and places |

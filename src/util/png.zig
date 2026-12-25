@@ -116,6 +116,10 @@ const sig = [8]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
 /// Dimension cap: bounds every allocation (16384² RGBA = 1 GiB worst case)
 /// so hostile headers cannot ask for arbitrary memory.
 const max_dim: u32 = 16384;
+/// The most pixels of one image: 256 MiB as RGBA. A long sheet may have
+/// `max_dim` on one side, and a header of a few bytes cannot ask for the
+/// gigabyte of a square with that side.
+pub const max_pixels: usize = 64 << 20;
 
 /// Whether these bytes start as each PNG does.
 pub fn looksLikePng(bytes: []const u8) bool {
@@ -172,6 +176,7 @@ pub fn readWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) ReadEr
             height = std.mem.readInt(u32, data[4..8], .big);
             if (width == 0 or height == 0) return error.Malformed;
             if (width > side or height > side) return error.Unsupported;
+            if (@as(usize, width) * height > max_pixels) return error.Unsupported;
             depth = data[8];
             color_type = data[9];
             channels = switch (color_type) {
@@ -525,6 +530,29 @@ test "unsupported shapes are rejected as Unsupported" {
         std.mem.writeInt(u32, bad[16 + 13 ..][0..4], std.hash.Crc32.hash(bad[12 .. 16 + 13]), .big);
         try testing.expectError(p.err, read(a, bad));
     }
+}
+
+test "a header with more pixels than the limit is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The signature and an IHDR, and nothing after it.
+    const header = struct {
+        fn of(w: u32, h: u32) [8 + 25]u8 {
+            var b: [8 + 25]u8 = undefined;
+            @memcpy(b[0..8], &sig);
+            std.mem.writeInt(u32, b[8..12], 13, .big);
+            @memcpy(b[12..16], "IHDR");
+            std.mem.writeInt(u32, b[16..20], w, .big);
+            std.mem.writeInt(u32, b[20..24], h, .big);
+            @memcpy(b[24..29], &[5]u8{ 8, 6, 0, 0, 0 });
+            std.mem.writeInt(u32, b[29..33], std.hash.Crc32.hash(b[12..29]), .big);
+            return b;
+        }
+    };
+    // 16,384 by 4,096 is the limit: the header passes, and the image ends.
+    try std.testing.expectError(error.Malformed, read(arena.allocator(), &header.of(16384, 4096)));
+    try std.testing.expectError(error.Unsupported, read(arena.allocator(), &header.of(16384, 4097)));
+    try std.testing.expectError(error.Unsupported, read(arena.allocator(), &header.of(8193, 8192)));
 }
 
 test "corruption is Malformed: CRC flip, adler flip, oversized stream" {

@@ -322,7 +322,10 @@ pub const Sprite = struct {
     // missing-image burst does not reallocate per icon.
     fn grow(self: *Sprite, need: u32) Error!void {
         if (need > max_height) return error.AtlasFull;
-        const new_h: u32 = @min(max_height, @max(need, self.height + self.height / 2));
+        // The whole atlas has the limit of one image.
+        const most: u32 = @intCast(@min(max_height, png.max_pixels / self.width));
+        if (need > most) return error.AtlasFull;
+        const new_h: u32 = @min(most, @max(need, self.height + self.height / 2));
         const plane = try self.alloc.alloc(u8, @as(usize, self.width) * new_h * 4);
         @memcpy(plane[0..self.rgba.len], self.rgba);
         @memset(plane[self.rgba.len..], 0);
@@ -545,6 +548,19 @@ test "addImage packs below the sheet, grows, and keeps everything valid" {
     try testing.expectError(error.Unsupported, s.addImage("wide", &green, s.width + 1, 1, 1.0));
     try testing.expectError(error.Malformed, s.addImage("short", green[0..4], 3, 2, 1.0));
     try testing.expectError(error.Malformed, s.addImage("zero", &green, 0, 2, 1.0));
+}
+
+test "the atlas grows to the pixels of one image, and no further" {
+    const a = testing.allocator;
+    // With the widest atlas, 4,096 rows are all the pixels.
+    var s = try Sprite.initEmpty(a, max_height);
+    defer s.deinit();
+    const px = try a.alloc(u8, 4097 * 4);
+    defer a.free(px);
+    @memset(px, 0);
+    try testing.expectError(error.AtlasFull, s.addImage("tall", px, 1, 4097, 1.0));
+    try s.addImage("small", px, 1, 8, 1.0);
+    try testing.expect(s.height >= 8 and s.height <= 4096);
 }
 
 test "initEmpty supports add_image without a style sprite" {

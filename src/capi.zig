@@ -33,6 +33,7 @@ const coord = @import("source/coord.zig");
 const gpu = @import("gpu/gpu.zig");
 const Lock = @import("util/lock.zig").Lock;
 const jsondepth = @import("util/jsondepth.zig");
+const png = @import("util/png.zig");
 
 /// Status codes. 0 is success; everything else is negative so `if (rc)` in C
 /// reads as "something went wrong".
@@ -59,6 +60,18 @@ pub const ERR_UNSUPPORTED: c_int = -7;
 /// matches sprites.max_height / glyphs.max_height / png.max_dim so the C
 /// entry point is no stricter than the decoders behind it.
 const max_image_dim: u32 = 16384;
+
+/// The most pixels of an image or a glyph sheet, with `max_image_dim` for
+/// one side: the limit of the PNG decoder, so a sheet as pixels and a sheet
+/// as a PNG have the same one.
+const max_image_pixels: usize = png.max_pixels;
+
+/// Largest index JSON of a sprite or a glyph sheet: as a style document.
+const max_index_bytes: usize = max_style_bytes;
+
+/// Largest PNG of a sprite sheet and largest glyph PBF: as one answer for a
+/// tile.
+const max_asset_bytes: usize = max_resource_bytes;
 
 /// Largest body accepted for one resource answer. This is the ingest point
 /// for every network tile, so it is the single place that bounds MVT decode
@@ -835,6 +848,7 @@ export fn charttable_add_image(
     // cap matches sprites.max_height and png.max_dim, so the C entry point
     // is no stricter than the decoders behind it.
     if (w > max_image_dim or h_px > max_image_dim) return ERR_ARG;
+    if (@as(usize, w) * h_px > max_image_pixels) return ERR_ARG;
     // A build in flight is reading the atlases, and this is the ONE asset
     // call a host makes at frame rate: answering missing images. Blocking
     // here would hand the frame thread the rest of the build -- measured at
@@ -902,6 +916,7 @@ export fn charttable_add_sprite_sheet(
 ) callconv(.c) c_int {
     const self = locked(h) orelse return ERR_HANDLE;
     defer self.mu.unlock();
+    if (json_len > max_index_bytes or png_len > max_asset_bytes) return ERR_ARG;
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
     flushPendingImages(self);
@@ -927,6 +942,7 @@ export fn charttable_set_sprite(
 ) callconv(.c) c_int {
     const self = locked(h) orelse return ERR_HANDLE;
     defer self.mu.unlock();
+    if (json_len > max_index_bytes or png_len > max_asset_bytes) return ERR_ARG;
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
     flushPendingImages(self);
@@ -957,6 +973,7 @@ export fn charttable_set_glyph_sheet(
     // Same overflow guard as charttable_add_image.
     if (w == 0 or h_px == 0) return ERR_ARG;
     if (w > max_image_dim or h_px > max_image_dim) return ERR_ARG;
+    if (@as(usize, w) * h_px > max_image_pixels or json_len > max_index_bytes) return ERR_ARG;
     self.m.waitForBuild();
     if (self.glyph_atlas == null) {
         self.glyph_atlas = glyphs.GlyphAtlas.init(self.gpa, glyphs.default_width) catch
@@ -977,6 +994,7 @@ export fn charttable_set_glyph_sheet(
 export fn charttable_add_glyphs(h: ?*anyopaque, pbf: [*]const u8, len: usize) callconv(.c) c_int {
     const self = locked(h) orelse return ERR_HANDLE;
     defer self.mu.unlock();
+    if (len > max_asset_bytes) return ERR_ARG;
     // A build in flight is reading these atlases.
     self.m.waitForBuild();
     if (self.glyph_atlas == null) {
@@ -2440,6 +2458,17 @@ test "capi: image dimensions that would overflow w*h*4 are rejected" {
     try testing.expectEqual(ERR_ARG, charttable_add_image(h, "big", &px, 1 << 31, 1 << 31, 1.0));
     try testing.expectEqual(ERR_ARG, charttable_add_image(h, "big", &px, max_image_dim + 1, 1, 1.0));
     try testing.expectEqual(ERR_ARG, charttable_add_image(h, "big", &px, 1, max_image_dim + 1, 1.0));
+    // Each side is allowed, and the pixels of both together are too many.
+    try testing.expectEqual(ERR_ARG, charttable_add_image(h, "big", &px, max_image_dim, 4097, 1.0));
+    try testing.expectEqual(ERR_ARG, charttable_set_glyph_sheet(h, "{}", 2, &px, max_image_dim, 4097));
+    // A sprite, a sprite sheet, or glyphs with a length over the limit:
+    // refused before a byte is read.
+    try testing.expectEqual(ERR_ARG, charttable_set_sprite(h, "{}", max_index_bytes + 1, &px, 4));
+    try testing.expectEqual(ERR_ARG, charttable_set_sprite(h, "{}", 2, &px, max_asset_bytes + 1));
+    try testing.expectEqual(ERR_ARG, charttable_add_sprite_sheet(h, "a", "{}", max_index_bytes + 1, &px, 4));
+    try testing.expectEqual(ERR_ARG, charttable_add_sprite_sheet(h, "a", "{}", 2, &px, std.math.maxInt(usize)));
+    try testing.expectEqual(ERR_ARG, charttable_set_glyph_sheet(h, "{}", max_index_bytes + 1, &px, 1, 1));
+    try testing.expectEqual(ERR_ARG, charttable_add_glyphs(h, &px, max_asset_bytes + 1));
     // A 1x1 image is still accepted.
     try testing.expectEqual(OK, charttable_add_image(h, "ok", &px, 1, 1, 1.0));
 
