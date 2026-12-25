@@ -71,10 +71,14 @@ int main(void) {
     charttable_view view = { .lon = -90, .lat = 66.5, .zoom = 1 };
     charttable_set_view(map, &view);
 
-    /* Load the tiles and build the scene. */
-    while (!charttable_idle(map)) {
-        charttable_tick(map, 16);
+    /* Load the tiles and build the scene, for at most 10,000 ticks. */
+    for (int i = 0; i < 10000 && !charttable_idle(map); i++) {
+        if (charttable_tick(map, 16) != CHARTTABLE_OK) return 1;
         usleep(1000);
+    }
+    if (!charttable_idle(map)) {
+        fprintf(stderr, "%u tiles have no answer\n", charttable_pending_tiles(map));
+        return 1;
     }
 
     /* Copy the picture, and write it as a PPM file. */
@@ -135,7 +139,7 @@ The order of the `tile` lines can change. With Vulkan, the library also prints s
 - **Set the style.** [`charttable_set_style_json`](https://beetlebug.org/charttable/reference/charttable_set_style_json/) reads the style. charttable skips a part that it does not know, and [`charttable_style_diagnostics`](https://beetlebug.org/charttable/reference/charttable_style_diagnostics/) gives one line for each fault. Print it for each new style. This style gives no line.
 - **Bind the source.** The style names a source `demo`. charttable opens no URL of a style, so the text in `tiles` has no effect on the loading. [`charttable_add_source_provided`](https://beetlebug.org/charttable/reference/charttable_add_source_provided/) says that the program gives the tiles.
 - **Set the camera.** [`charttable_set_view`](https://beetlebug.org/charttable/reference/charttable_set_view/) sets the center and the zoom. At zoom 1, the world is 1,024 points wide, and each of its four tiles is 512 points wide. So the view shows the tile 1/0/0 in its full size.
-- **Wait.** Tiles decode on other threads, and the scene builds on one more. [`charttable_tick`](https://beetlebug.org/charttable/reference/charttable_tick/) collects the finished work and calls `give_tile` for each tile that the map needs. [`charttable_idle`](https://beetlebug.org/charttable/reference/charttable_idle/) gives 1 when the scene is complete. The map also asks for the neighbors of the tile, because a scene covers more than the view.
+- **Wait.** Tiles decode on other threads, and the scene builds on one more. [`charttable_tick`](https://beetlebug.org/charttable/reference/charttable_tick/) collects the finished work and calls `give_tile` for each tile that the map needs. [`charttable_idle`](https://beetlebug.org/charttable/reference/charttable_idle/) gives 1 when the scene is complete. A tile with no answer keeps it at 0, so the loop has a limit. The map also asks for the neighbors of the tile, because a scene covers more than the view.
 - **Copy the picture.** [`charttable_snapshot_rgba`](https://beetlebug.org/charttable/reference/charttable_snapshot_rgba/) draws the scene of this moment. It does not wait for tiles, so the program waits first.
 
 ## Change the map
