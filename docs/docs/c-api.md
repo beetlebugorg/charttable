@@ -57,7 +57,7 @@ A map has one lock, and each function with a handle holds it. So you can call th
 
 The library does not check these rules.
 
-The two callbacks run on the thread that calls `charttable_tick` or a function that draws. The library releases the lock before it calls them, so a callback can use the API. It must not close the map.
+The callbacks for tiles and for missing images run on the thread that calls `charttable_tick` or a function that draws. The library releases the lock before it calls them, so a callback can use the API. It must not close the map. The [decoder of the host](#callbacks) is different: it runs on the worker threads.
 
 Two maps are independent, so two threads can use two maps at the same time. A map has threads of its own to decode tiles and to build a scene. They do not call the host.
 
@@ -145,7 +145,12 @@ A struct has no size field and no version field, so compile your program with th
 | `charttable_tile_decode_fn` | `bytes`, `len`, `out`, `user` | [`charttable_set_tile_decoder`](https://beetlebug.org/charttable/reference/charttable_set_tile_decoder/) |
 | `charttable_gles_get_proc` | `name`, `user` | The struct `charttable_gles_context` |
 
-A string argument is valid only during the callback. `charttable_gles_get_proc` gives the address of the GL function `name`, or NULL.
+A string argument is valid only during the callback. These rules are for each callback:
+
+- **Return from it.** An exception of C++, a panic, or a `longjmp` must not leave the callback. The map does not repeat the requests that it was giving out, so `charttable_idle` stays 0. Catch the error in the callback, and answer the request with `CHARTTABLE_RESOURCE_FAILED`.
+- **Keep the function and `user` until `charttable_close` returns.** A new function, or NULL, does not wait for a tick on another thread, and that tick can still call the old one.
+
+`charttable_gles_get_proc` gives the address of the GL function `name`, or NULL.
 
 `charttable_tile_decode_fn` runs on the worker threads, on several at the same time, and must call no function with a charttable handle. Its argument `out` is a `charttable_tile_image`, a struct that charttable owns. Only [`charttable_tile_pixels`](https://beetlebug.org/charttable/reference/charttable_tile_pixels/) takes it.
 

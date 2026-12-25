@@ -13,11 +13,15 @@
  *     pixel density the host declares (charttable_set_pixel_density), which
  *     may change after open.
  *   - Returned pointers are BORROWED and valid until the next call of the
- *     same function. Copy anything you need to keep.
+ *     same function on the handle, or until charttable_close. Copy anything
+ *     you need to keep.
  *   - Zoom is the MapLibre convention (a 512 px world tile at z0).
  *   - Nothing reads a wall clock: the host passes elapsed time to
  *     charttable_tick.
  *   - Every function is null-safe on the handle.
+ *   - A callback must return: no C++ exception, panic or longjmp may leave it.
+ *     The function and its `user` must stay valid until charttable_close
+ *     returns.
  *
  * Return codes: CHARTTABLE_OK (0) on success, a negative CHARTTABLE_ERR_* on
  * failure, except where documented otherwise.
