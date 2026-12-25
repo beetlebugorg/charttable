@@ -593,6 +593,7 @@ pub fn parse(gpa: std.mem.Allocator, json_text: []const u8) Error!Style {
 
     var sprite: ?[]const u8 = null;
     var sheets: std.ArrayList(SpriteSheet) = .empty;
+    var sheet_ids: std.StringHashMapUnmanaged(void) = .empty;
     if (root.get("sprite")) |sv| switch (sv) {
         .string => |s| {
             sprite = s;
@@ -606,10 +607,7 @@ pub fn parse(gpa: std.mem.Allocator, json_text: []const u8) Error!Style {
                 try p.diag("", "sprite", "sprite[{d}] needs a string id and url — ignored", .{i});
                 continue;
             }
-            const dup = for (sheets.items) |sh| {
-                if (std.mem.eql(u8, sh.id, id.?.string)) break true;
-            } else false;
-            if (dup) {
+            if ((try sheet_ids.getOrPut(a, id.?.string)).found_existing) {
                 try p.diag("", "sprite", "sprite[{d}]: the id \"{s}\" is not unique — ignored", .{ i, id.?.string });
                 continue;
             }

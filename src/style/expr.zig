@@ -273,6 +273,8 @@ const Binding = struct {
     name: []const u8,
     deps: Deps,
     ty: tc.Type,
+    /// The binding of the same name around this one.
+    hides: ?u32,
 };
 
 fn numish(t: tc.Type) bool {
@@ -431,6 +433,8 @@ fn opType(op: Op, tys: []const tc.Type, want: ?tc.Type) ParseError!tc.Type {
 const Parser = struct {
     arena: std.mem.Allocator,
     scope: std.ArrayList(Binding),
+    /// The place in `scope` that each name in it has now.
+    nearest: std.StringHashMapUnmanaged(u32) = .empty,
 
     const Res = struct {
         e: *const Expr,
@@ -675,17 +679,10 @@ const Parser = struct {
         }
         if (std.mem.eql(u8, head, "var")) {
             if (args.len != 1 or args[0] != .string) return error.InvalidExpression;
-            const name = args[0].string;
-            var i = p.scope.items.len;
-            while (i > 0) {
-                i -= 1;
-                if (std.mem.eql(u8, p.scope.items[i].name, name)) {
-                    var d = p.scope.items[i].deps;
-                    d.binding = true;
-                    return p.expect(.{ .e = try p.node(.{ .var_ref = @intCast(i) }), .deps = d, .ty = p.scope.items[i].ty }, exp);
-                }
-            }
-            return error.InvalidExpression;
+            const i = p.nearest.get(args[0].string) orelse return error.InvalidExpression;
+            var d = p.scope.items[i].deps;
+            d.binding = true;
+            return p.expect(.{ .e = try p.node(.{ .var_ref = i }), .deps = d, .ty = p.scope.items[i].ty }, exp);
         }
         if (std.mem.eql(u8, head, "number") or std.mem.eql(u8, head, "string") or
             std.mem.eql(u8, head, "boolean") or std.mem.eql(u8, head, "object"))
@@ -930,10 +927,17 @@ const Parser = struct {
         }
         const scope_base = p.scope.items.len;
         for (0..n_bind) |i| {
-            try p.scope.append(p.arena, .{ .name = args[i * 2].string, .deps = value_deps[i], .ty = value_tys[i] });
+            const name = args[i * 2].string;
+            const near = try p.nearest.getOrPut(p.arena, name);
+            const hides: ?u32 = if (near.found_existing) near.value_ptr.* else null;
+            near.value_ptr.* = @intCast(p.scope.items.len);
+            try p.scope.append(p.arena, .{ .name = name, .deps = value_deps[i], .ty = value_tys[i], .hides = hides });
         }
         const body = try p.parseJson(args[args.len - 1], exp);
-        p.scope.shrinkRetainingCapacity(scope_base);
+        while (p.scope.items.len > scope_base) {
+            const b = p.scope.pop().?;
+            if (b.hides) |h| p.nearest.getPtr(b.name).?.* = h else _ = p.nearest.remove(b.name);
+        }
         deps = deps.merge(.{ .feature = body.deps.feature, .zoom = body.deps.zoom });
         const folded_body = try p.fold(body.e, body.deps, body.rc);
         if (folded_body.* != .literal) rc = false;
@@ -970,6 +974,8 @@ const Parser = struct {
         var rc = input.e.* == .literal;
         var branches: std.ArrayList(Expr.Branch) = .empty;
         var label_is_string: ?bool = null;
+        var strings: std.StringHashMapUnmanaged(void) = .empty;
+        var numbers: std.AutoHashMapUnmanaged(u64, void) = .empty;
         // Branch outputs unify: the expectation (when concrete) or the first
         // output pins the type (fixture match/mismatch-output).
         var out_ty: ?tc.Type = null;
@@ -997,9 +1003,13 @@ const Parser = struct {
                 if (label_is_string) |is_str| {
                     if (is_str != (label == .string)) return error.InvalidExpression;
                 } else label_is_string = label == .string;
-                for (branches.items) |b| {
-                    if (b.label.eql(label)) return error.InvalidExpression;
-                }
+                const twice = switch (label) {
+                    .string => |s| (try strings.getOrPut(p.arena, s)).found_existing,
+                    // 0 and -0 are one label with two bit patterns.
+                    .number => |n| (try numbers.getOrPut(p.arena, @bitCast(if (n == 0) 0 else n))).found_existing,
+                    else => unreachable, // matchLabel gives no other
+                };
+                if (twice) return error.InvalidExpression;
                 try branches.append(p.arena, .{ .label = label, .out = folded });
             }
         }
@@ -1280,24 +1290,27 @@ fn zoomCurveHere(e: *const Expr) ?*const Expr {
 /// node itself), then sweep ALL children — a curve anywhere else, or a
 /// second distinct curve, fails (fixtures zoom/invalid-*; zoom/nested-let
 /// and zoom/nested-coalesce stay valid).
+///
+/// It visits each child one time. A second visit of a `let` body in each of
+/// 100 levels has 2^100 steps.
 fn findZoomCurve(e: *const Expr) ZoomFind {
-    const result: ZoomFind = switch (e.*) {
-        .let_bind => |l| findZoomCurve(l.body),
-        .coalesce => |list| blk: {
-            for (list) |arg| {
-                const r = findZoomCurve(arg);
-                if (r != .none) break :blk r;
-            }
-            break :blk ZoomFind.none;
+    var sweep = ZoomSweep{ .result = .none };
+    switch (e.*) {
+        .let_bind => |l| {
+            sweep.result = findZoomCurve(l.body);
+            for (l.values) |v| sweep.visit(v);
         },
-        else => blk: {
-            if (zoomCurveHere(e)) |c| break :blk ZoomFind{ .curve = c };
-            break :blk ZoomFind.none;
+        .coalesce => |list| for (list) |arg| {
+            // The first curve of the arguments is the one of the spine.
+            if (sweep.result == .none) {
+                sweep.result = findZoomCurve(arg);
+            } else sweep.visit(arg);
         },
-    };
-    if (result == .fail) return result;
-    var sweep = ZoomSweep{ .result = result };
-    eachChild(e, &sweep, ZoomSweep.visit);
+        else => {
+            if (zoomCurveHere(e)) |c| sweep.result = .{ .curve = c };
+            eachChild(e, &sweep, ZoomSweep.visit);
+        },
+    }
     return sweep.result;
 }
 

@@ -113,6 +113,18 @@ pub const Value = union(enum) {
     /// prints as its rgba() form with 0-255 rgb and unit alpha, arrays and
     /// objects print as JSON (the reference serializes them JSON-style).
     pub fn toString(self: Value, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
+        var no_end: usize = std.math.maxInt(usize);
+        return self.toStringWithin(alloc, &no_end) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooLong => unreachable, // no text has 2^64 bytes
+        };
+    }
+
+    pub const TextError = error{ OutOfMemory, TooLong };
+
+    /// `toString` that takes the bytes it makes from `left`. A string is not
+    /// new text: it costs nothing.
+    pub fn toStringWithin(self: Value, alloc: std.mem.Allocator, left: *usize) TextError![]const u8 {
         return switch (self) {
             .null => "",
             .boolean => |b| if (b) "true" else "false",
@@ -130,13 +142,16 @@ pub const Value = union(enum) {
             },
             .array, .object => blk: {
                 var out: std.ArrayList(u8) = .empty;
-                try self.writeJson(alloc, &out);
+                try self.writeJson(alloc, &out, left.*);
+                left.* -= out.items.len;
                 break :blk out.items;
             },
         };
     }
 
-    fn writeJson(self: Value, alloc: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    // `most` is checked after each value, so a list that holds one other list
+    // many times over stops there and not at its end.
+    fn writeJson(self: Value, alloc: std.mem.Allocator, out: *std.ArrayList(u8), most: usize) TextError!void {
         switch (self) {
             .null => try out.appendSlice(alloc, "null"),
             .string => |s| {
@@ -152,7 +167,7 @@ pub const Value = union(enum) {
                 try out.append(alloc, '[');
                 for (items, 0..) |it, i| {
                     if (i != 0) try out.append(alloc, ',');
-                    try it.writeJson(alloc, out);
+                    try it.writeJson(alloc, out, most);
                 }
                 try out.append(alloc, ']');
             },
@@ -160,14 +175,15 @@ pub const Value = union(enum) {
                 try out.append(alloc, '{');
                 for (entries, 0..) |e, i| {
                     if (i != 0) try out.append(alloc, ',');
-                    try (Value{ .string = e.key }).writeJson(alloc, out);
+                    try (Value{ .string = e.key }).writeJson(alloc, out, most);
                     try out.append(alloc, ':');
-                    try e.value.writeJson(alloc, out);
+                    try e.value.writeJson(alloc, out, most);
                 }
                 try out.append(alloc, '}');
             },
             else => try out.appendSlice(alloc, try self.toString(alloc)),
         }
+        if (out.items.len > most) return error.TooLong;
     }
 
     /// `to-number`: null is 0, booleans are 0/1, strings parse or fail.

@@ -307,6 +307,7 @@ fn lineWithinAny(line: []const Point, polys: []const Polygon, span: [2]f64, scra
         var i: usize = 0;
         while (i + 1 < sl.len) : (i += 1) {
             for (poly.rings) |ring| {
+                if (ring.len == 0) continue;
                 var j: usize = 0;
                 var k: usize = ring.len - 1;
                 while (j < ring.len) : (j += 1) {

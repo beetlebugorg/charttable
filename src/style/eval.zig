@@ -64,7 +64,31 @@ pub const Context = struct {
     /// Runtime `let` bindings; managed by eval (push on let entry, pop on
     /// exit). Parse-time indices line up with this stack by construction.
     bindings: std.ArrayList(Value) = .empty,
+    /// What one evaluation may still make of new text and lists.
+    budget: usize = max_made,
+
+    fn spend(self: *Context, n: usize) Error!void {
+        return spendOf(&self.budget, n);
+    }
+
+    fn text(self: *Context, a: std.mem.Allocator, v: Value) Error![]const u8 {
+        return v.toStringWithin(a, &self.budget) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooLong => error.Eval,
+        };
+    }
 };
+
+/// The bytes of text and the places of lists that one evaluation may make. A
+/// `let` can use its variable two times, and 40 of them inside each other make
+/// a text of 2^40 bytes from a style of 2 KB. An evaluation that goes over it
+/// fails, and the default of the property applies.
+pub const max_made: usize = 1 << 16;
+
+pub fn spendOf(budget: *usize, n: usize) error{Eval}!void {
+    if (n > budget.*) return error.Eval;
+    budget.* -= n;
+}
 
 pub const Error = error{ Eval, OutOfMemory };
 
@@ -168,7 +192,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                 if (isImageValue(content)) {
                     image = content;
                 } else {
-                    text = try content.toString(a);
+                    text = try ctx.text(a, content);
                 }
                 var scale: Value = .null;
                 if (sec.font_scale) |e2| scale = try eval(a, e2, ctx);
@@ -181,6 +205,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                     var joined: std.ArrayList(u8) = .empty;
                     for (fonts, 0..) |f, j| {
                         if (f != .string) return error.Eval;
+                        try ctx.spend(f.string.len + 1);
                         if (j != 0) try joined.append(a, ',');
                         try joined.appendSlice(a, f.string);
                     }
@@ -342,7 +367,10 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
         },
         .array_of => |list| {
             const items = try a.alloc(Value, list.len);
-            for (list, 0..) |sub, i| items[i] = try eval(a, sub, ctx);
+            for (list, 0..) |sub, i| {
+                items[i] = try eval(a, sub, ctx);
+                try weigh(items[i], &ctx.budget);
+            }
             return .{ .array = items };
         },
         .fallback_try => |f| {
@@ -498,6 +526,18 @@ pub fn evalFilter(a: std.mem.Allocator, e: *const Expr, ctx: *Context) bool {
     return v.truthy();
 }
 
+/// Take the size of a value that goes into a list from `budget`: one place
+/// for each value in it, however often the same list is in there. Without it,
+/// a comparison of two lists of 40 levels has 2^40 steps.
+fn weigh(v: Value, budget: *usize) Error!void {
+    try spendOf(budget, 1);
+    switch (v) {
+        .array => |items| for (items) |it| try weigh(it, budget),
+        .object => |entries| for (entries) |e| try weigh(e.value, budget),
+        else => {},
+    }
+}
+
 fn asNum(v: Value) Error!f64 {
     return switch (v) {
         .number => |n| n,
@@ -610,7 +650,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
             var equal: bool = undefined;
             if (vs.len == 3 and vs[0] == .string and vs[1] == .string) {
                 const flags = collatorFlagsOf(vs[2]) orelse return error.Eval;
-                equal = (try collate(a, vs[0].string, vs[1].string, flags)) == .eq;
+                equal = (try collate(a, ctx, vs[0].string, vs[1].string, flags)) == .eq;
             } else {
                 // With a collator, NON-string operands still compare by
                 // plain equality (fixture: equal/collator-value).
@@ -622,7 +662,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
             if (vs[0] == .string and vs[1] == .string) {
                 const o = if (vs.len == 3) blk: {
                     const flags = collatorFlagsOf(vs[2]) orelse return error.Eval;
-                    break :blk try collate(a, vs[0].string, vs[1].string, flags);
+                    break :blk try collate(a, ctx, vs[0].string, vs[1].string, flags);
                 } else std.mem.order(u8, vs[0].string, vs[1].string);
                 return .{ .boolean = switch (op) {
                     .lt => o == .lt,
@@ -676,7 +716,11 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
 
         .concat => {
             var out: std.ArrayList(u8) = .empty;
-            for (vs) |v| try out.appendSlice(a, try v.toString(a));
+            for (vs) |v| {
+                const s = try ctx.text(a, v);
+                try ctx.spend(s.len);
+                try out.appendSlice(a, s);
+            }
             return .{ .string = out.items };
         },
         .length => return switch (vs[0]) {
@@ -753,12 +797,14 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
         },
         .upcase => {
             const s = try asStr(vs[0]);
+            try ctx.spend(s.len);
             const out = try a.dupe(u8, s);
             for (out) |*c| c.* = std.ascii.toUpper(c.*);
             return .{ .string = out };
         },
         .downcase => {
             const s = try asStr(vs[0]);
+            try ctx.spend(s.len);
             const out = try a.dupe(u8, s);
             for (out) |*c| c.* = std.ascii.toLower(c.*);
             return .{ .string = out };
@@ -766,6 +812,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
         .split => {
             const s = try asStr(vs[0]);
             const sep = try asStr(vs[1]);
+            try ctx.spend(s.len); // no more parts than bytes, and one
             var parts: std.ArrayList(Value) = .empty;
             if (sep.len == 0) {
                 // Empty separator splits into single codepoints.
@@ -789,8 +836,10 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
             const sep = try asStr(vs[1]);
             var out: std.ArrayList(u8) = .empty;
             for (items, 0..) |it, i| {
+                const s = try ctx.text(a, it);
+                try ctx.spend(s.len + sep.len);
                 if (i != 0) try out.appendSlice(a, sep);
-                try out.appendSlice(a, try it.toString(a));
+                try out.appendSlice(a, s);
             }
             return .{ .string = out.items };
         },
@@ -843,13 +892,15 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
                 for (sections) |sec| {
                     if (sec != .object) continue;
                     for (sec.object) |entry| {
-                        if (std.mem.eql(u8, entry.key, "text") and entry.value == .string)
+                        if (std.mem.eql(u8, entry.key, "text") and entry.value == .string) {
+                            try ctx.spend(entry.value.string.len);
                             try joined.appendSlice(a, entry.value.string);
+                        }
                     }
                 }
                 return .{ .string = joined.items };
             }
-            return .{ .string = try vs[0].toString(a) };
+            return .{ .string = try ctx.text(a, vs[0]) };
         },
         .to_boolean => return .{ .boolean = vs[0].truthy() },
         .to_rgba => {
@@ -1149,7 +1200,8 @@ fn sortKey(a: std.mem.Allocator, s: []const u8, loc: CollLocale) Error!SortKey {
     return k;
 }
 
-fn collate(a: std.mem.Allocator, s1: []const u8, s2: []const u8, flags: CollatorFlags) Error!std.math.Order {
+fn collate(a: std.mem.Allocator, ctx: *Context, s1: []const u8, s2: []const u8, flags: CollatorFlags) Error!std.math.Order {
+    try ctx.spend(s1.len +| s2.len);
     const k1 = try sortKey(a, s1, flags.locale);
     const k2 = try sortKey(a, s2, flags.locale);
     const p = std.mem.order(u8, k1.primary.items, k2.primary.items);
@@ -1209,15 +1261,16 @@ fn cpToByte(s: []const u8, cp: usize) usize {
 fn evalInterpolate(a: std.mem.Allocator, ip: Expr.Interp, ctx: *Context) Error!Value {
     const x = (try eval(a, ip.input, ctx)).toNumber() catch return error.Eval;
     const stops = ip.stops;
-    if (x <= stops[0]) return coerceInterpOutput(a, try eval(a, ip.outputs[0], ctx), ip.space);
-    if (x >= stops[stops.len - 1]) return coerceInterpOutput(a, try eval(a, ip.outputs[stops.len - 1], ctx), ip.space);
+    // A number that is none compares false with each stop.
+    if (x <= stops[0] or stops.len == 1) return coerceInterpOutput(a, try eval(a, ip.outputs[0], ctx), ip.space, &ctx.budget);
+    if (x >= stops[stops.len - 1]) return coerceInterpOutput(a, try eval(a, ip.outputs[stops.len - 1], ctx), ip.space, &ctx.budget);
     var hi: usize = 1;
     while (stops[hi] < x) hi += 1;
     const lo = hi - 1;
     const t = interpFactor(ip.kind, x, stops[lo], stops[hi]);
     const va = try eval(a, ip.outputs[lo], ctx);
     const vb = try eval(a, ip.outputs[hi], ctx);
-    return lerpValueSpace(a, va, vb, t, ip.space);
+    return lerpValueSpace(a, va, vb, t, ip.space, &ctx.budget);
 }
 
 pub fn interpFactor(kind: exprs.InterpKind, x: f64, x0: f64, x1: f64) f64 {
@@ -1256,7 +1309,7 @@ fn bez(p1: f64, p2: f64, t: f64) f64 {
     return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t;
 }
 
-pub fn lerpValueSpace(a: std.mem.Allocator, va: Value, vb: Value, t: f64, space: Expr.ColorSpace) Error!Value {
+pub fn lerpValueSpace(a: std.mem.Allocator, va: Value, vb: Value, t: f64, space: Expr.ColorSpace, budget: *usize) Error!Value {
     if (space != .rgb) {
         const ca: ?Color = switch (va) {
             .color => |c| c,
@@ -1273,17 +1326,18 @@ pub fn lerpValueSpace(a: std.mem.Allocator, va: Value, vb: Value, t: f64, space:
         }
         // arrays of colors lerp elementwise in the same space
         if (va == .array and vb == .array and va.array.len == vb.array.len) {
+            try spendOf(budget, va.array.len);
             const out = try a.alloc(Value, va.array.len);
-            for (va.array, vb.array, 0..) |ia, ib, i| out[i] = try lerpValueSpace(a, ia, ib, t, space);
+            for (va.array, vb.array, 0..) |ia, ib, i| out[i] = try lerpValueSpace(a, ia, ib, t, space, budget);
             return .{ .array = out };
         }
     }
-    return lerpValue(a, va, vb, t);
+    return lerpValue(a, va, vb, t, budget);
 }
 
 /// interpolate-hcl / interpolate-lab always yield colors: a clamped
 /// endpoint's string (or array-of-string) stop coerces before returning.
-pub fn coerceInterpOutput(a: std.mem.Allocator, v: Value, space: Expr.ColorSpace) Error!Value {
+pub fn coerceInterpOutput(a: std.mem.Allocator, v: Value, space: Expr.ColorSpace, budget: *usize) Error!Value {
     if (space == .rgb) return v;
     switch (v) {
         .string => |s| {
@@ -1296,8 +1350,9 @@ pub fn coerceInterpOutput(a: std.mem.Allocator, v: Value, space: Expr.ColorSpace
                 if (it == .string) any_string = true;
             }
             if (!any_string) return v;
+            try spendOf(budget, items.len);
             const out = try a.alloc(Value, items.len);
-            for (items, 0..) |it, i| out[i] = try coerceInterpOutput(a, it, space);
+            for (items, 0..) |it, i| out[i] = try coerceInterpOutput(a, it, space, budget);
             return .{ .array = out };
         },
         else => return v,
@@ -1403,11 +1458,11 @@ fn lerpColorSpace(ca: Color, cb: Color, t: f64, space: Expr.ColorSpace) Color {
     }
 }
 
-fn lerpValue(a: std.mem.Allocator, va: Value, vb: Value, t: f64) Error!Value {
+fn lerpValue(a: std.mem.Allocator, va: Value, vb: Value, t: f64, budget: *usize) Error!Value {
     switch (va) {
         .number => |x| return .{ .number = x + ((try asNum(vb)) - x) * t },
         .string => |sa| {
-            if (colors.parse(sa)) |ca| return lerpValue(a, .{ .color = ca }, vb, t);
+            if (colors.parse(sa)) |ca| return lerpValue(a, .{ .color = ca }, vb, t, budget);
             // Two non-color strings interpolate as a projection transition
             // ({from, to, transition} — the projectionDefinition rule; even
             // identical names produce the transition object mid-range).
@@ -1441,8 +1496,9 @@ fn lerpValue(a: std.mem.Allocator, va: Value, vb: Value, t: f64) Error!Value {
                 else => return error.Eval,
             };
             if (items_a.len != items_b.len) return error.Eval;
+            try spendOf(budget, items_a.len);
             const out = try a.alloc(Value, items_a.len);
-            for (items_a, items_b, 0..) |ia, ib, i| out[i] = try lerpValue(a, ia, ib, t);
+            for (items_a, items_b, 0..) |ia, ib, i| out[i] = try lerpValue(a, ia, ib, t, budget);
             return .{ .array = out };
         },
         else => return error.Eval,

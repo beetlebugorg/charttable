@@ -241,6 +241,8 @@ pub const Run = struct {
     fields: Fields = .{},
     handles: []const u32 = &.{},
     regs: []Value,
+    /// What the run may still make, as in the interpreter.
+    budget: usize = eval_mod.max_made,
 };
 
 pub fn run(a: Allocator, p: *const Program, st: *Run) RunError!Value {
@@ -275,12 +277,13 @@ pub fn run(a: Allocator, p: *const Program, st: *Run) RunError!Value {
             } },
             .load_id => |i| st.regs[i.dst] = st.fields.id,
             .move => |i| st.regs[i.dst] = st.regs[i.src],
-            .un => |i| st.regs[i.dst] = try applyUn(a, i.op, st.regs[i.a]),
+            .un => |i| st.regs[i.dst] = try applyUn(a, i.op, st.regs[i.a], &st.budget),
             .bin => |i| st.regs[i.dst] = try applyBin(i.op, st.regs[i.a], st.regs[i.b]),
             .concat => |i| {
                 var buf: std.ArrayListUnmanaged(u8) = .empty;
                 for (0..i.n) |k| {
-                    const s = st.regs[i.first + k].toString(a) catch return error.Eval;
+                    const s = st.regs[i.first + k].toStringWithin(a, &st.budget) catch return error.Eval;
+                    try eval_mod.spendOf(&st.budget, s.len);
                     try buf.appendSlice(a, s);
                 }
                 st.regs[i.dst] = .{ .string = buf.items };
@@ -330,11 +333,11 @@ fn readField(st: *const Run, slot: u32) Value {
 fn runInterp(a: Allocator, t: *const InterpTable, input: Value, st: *Run) RunError!Value {
     const x = input.toNumber() catch return error.Eval;
     const stops = t.stops;
-    if (x <= stops[0]) {
-        return coerce(a, try runNested(a, &t.outputs[0], st), t.space);
+    if (x <= stops[0] or stops.len == 1) { // NaN compares false
+        return coerce(a, try runNested(a, &t.outputs[0], st), t.space, &st.budget);
     }
     if (x >= stops[stops.len - 1]) {
-        return coerce(a, try runNested(a, &t.outputs[stops.len - 1], st), t.space);
+        return coerce(a, try runNested(a, &t.outputs[stops.len - 1], st), t.space, &st.budget);
     }
     var hi: usize = 1;
     while (stops[hi] < x) hi += 1;
@@ -342,11 +345,11 @@ fn runInterp(a: Allocator, t: *const InterpTable, input: Value, st: *Run) RunErr
     const f = eval_mod.interpFactor(t.kind, x, stops[lo], stops[hi]);
     const va = try runNested(a, &t.outputs[lo], st);
     const vb = try runNested(a, &t.outputs[hi], st);
-    return eval_mod.lerpValueSpace(a, va, vb, f, t.space) catch error.Eval;
+    return eval_mod.lerpValueSpace(a, va, vb, f, t.space, &st.budget) catch error.Eval;
 }
 
-fn coerce(a: Allocator, v: Value, space: Expr.ColorSpace) RunError!Value {
-    return eval_mod.coerceInterpOutput(a, v, space) catch error.Eval;
+fn coerce(a: Allocator, v: Value, space: Expr.ColorSpace, budget: *usize) RunError!Value {
+    return eval_mod.coerceInterpOutput(a, v, space, budget) catch error.Eval;
 }
 
 fn runNested(a: Allocator, p: *const Program, st: *Run) RunError!Value {
@@ -359,14 +362,16 @@ fn runNested(a: Allocator, p: *const Program, st: *Run) RunError!Value {
         .fields = st.fields,
         .handles = st.handles,
         .regs = regs[0..p.n_regs],
+        .budget = st.budget,
     };
+    defer st.budget = sub.budget;
     return run(a, p, &sub);
 }
 
-fn applyUn(a: Allocator, op: Op1, v: Value) RunError!Value {
+fn applyUn(a: Allocator, op: Op1, v: Value, budget: *usize) RunError!Value {
     return switch (op) {
         .not => .{ .boolean = !(v == .boolean and v.boolean) },
-        .to_string => .{ .string = v.toString(a) catch return error.Eval },
+        .to_string => .{ .string = v.toStringWithin(a, budget) catch return error.Eval },
         .to_boolean => .{ .boolean = v.truthy() },
         .to_number => .{ .number = v.toNumber() catch return error.Eval },
         .length => switch (v) {
@@ -450,6 +455,9 @@ fn compare(a: Value, b: Value) RunError!std.math.Order {
 
 // ---- the compiler ----------------------------------------------------------
 
+/// The names of the properties, each one time, in the order of first use.
+const Keys = std.StringArrayHashMapUnmanaged(void);
+
 const Builder = struct {
     a: Allocator,
     code: std.ArrayListUnmanaged(Ins) = .empty,
@@ -457,7 +465,7 @@ const Builder = struct {
     /// SHARED with any nested program (an interpolate output): slots are
     /// bound once, against the parent's handle array, so a nested program
     /// numbering its own keys would read the wrong field entirely.
-    keys: *std.ArrayListUnmanaged([]const u8),
+    keys: *Keys,
     matches: std.ArrayListUnmanaged(MatchTable) = .empty,
     steps: std.ArrayListUnmanaged(StepTable) = .empty,
     interps: std.ArrayListUnmanaged(InterpTable) = .empty,
@@ -493,12 +501,8 @@ const Builder = struct {
     }
 
     fn keySlot(self: *Builder, name: []const u8) Error!u32 {
-        for (self.keys.items, 0..) |k, i| {
-            if (std.mem.eql(u8, k, name)) return @intCast(i);
-        }
-        const i: u32 = @intCast(self.keys.items.len);
-        try self.keys.append(self.a, name);
-        return i;
+        const gop = try self.keys.getOrPut(self.a, name);
+        return @intCast(gop.index);
     }
 
     fn patch(self: *Builder, at: u32, target: u32) void {
@@ -517,7 +521,7 @@ const Builder = struct {
 /// the compilable set — the caller then keeps using the interpreter, which
 /// is always correct.
 pub fn compile(a: Allocator, root: *const Expr) Error!Program {
-    const keys = try a.create(std.ArrayListUnmanaged([]const u8));
+    const keys = try a.create(Keys);
     keys.* = .empty;
     return compileShared(a, root, keys);
 }
@@ -525,7 +529,7 @@ pub fn compile(a: Allocator, root: *const Expr) Error!Program {
 fn compileShared(
     a: Allocator,
     root: *const Expr,
-    keys: *std.ArrayListUnmanaged([]const u8),
+    keys: *Keys,
 ) Error!Program {
     var b = Builder{ .a = a, .keys = keys };
     const dst = try b.alloc();
@@ -534,7 +538,7 @@ fn compileShared(
     return .{
         .code = b.code.items,
         .consts = b.consts.items,
-        .keys = keys.items,
+        .keys = keys.keys(),
         .matches = b.matches.items,
         .steps = b.steps.items,
         .interps = b.interps.items,
