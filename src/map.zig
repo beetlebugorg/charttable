@@ -985,8 +985,10 @@ pub fn buildSceneWithRasters(
             // copy. Measured at the left edge, the body of the tile reaches a
             // full span past the half-world seam, and at low zoom that is
             // most of the tile.
-            const dx: f32 = @floatCast(cameras.placeTileX(rect.x0, tile_span, view.origin.x) + st.wrap);
-            const dy: f32 = @floatCast(rect.y0 - view.origin.y);
+            const at_x = cameras.placeTileX(rect.x0, tile_span, view.origin.x) + st.wrap;
+            const at_y = rect.y0 - view.origin.y;
+            const dx: f32 = @floatCast(at_x);
+            const dy: f32 = @floatCast(at_y);
             // What this tile's triangles may paint. An MVT tile is buffered,
             // so the geometry reaches past these bounds and two neighbours
             // both hold the strip along the edge they share. See
@@ -1066,8 +1068,8 @@ pub fn buildSceneWithRasters(
                     .symbol => {
                         try layoutSymbolFeature(arena, sl, &ctx, assets, f, .{
                             .rect = rect,
-                            .dx = dx,
-                            .dy = dy,
+                            .dx = at_x,
+                            .dy = at_y,
                             .tile_extent = tl.extent,
                             .tile_span = tile_span,
                             .world_to_px = world_to_px,
@@ -1719,8 +1721,10 @@ const SymbolLayer = struct {
 
 const SymbolCtx = struct {
     rect: coord.WorldRect,
-    dx: f32,
-    dy: f32,
+    /// The corner of the tile from the scene origin. In a tile of low zoom a point near
+    /// the origin is the small difference of two large numbers, so this is f64.
+    dx: f64,
+    dy: f64,
     tile_extent: u32,
     tile_span: f64,
     world_to_px: f64,
@@ -1756,8 +1760,8 @@ fn layoutSymbolFeature(
     errors: *usize,
 ) error{OutOfMemory}!void {
     if (f.parts.len == 0 or f.parts[0].len == 0) return;
-    const ext: f32 = @floatFromInt(sc.tile_extent);
-    const span: f32 = @floatCast(sc.rect.x1 - sc.rect.x0);
+    const ext: f64 = @floatFromInt(sc.tile_extent);
+    const span = sc.rect.x1 - sc.rect.x0;
     const allow_overlap = sc.sym.allow_overlap;
     const ignore_placement = sc.sym.ignore_placement;
 
@@ -1784,8 +1788,8 @@ fn layoutSymbolFeature(
 
     for (anchors.items) |anchor| {
         // Tile-local anchor, rebased to the scene origin.
-        const ax: f32 = @as(f32, @floatCast(anchor.x)) + sc.dx;
-        const ay: f32 = @as(f32, @floatCast(anchor.y)) + sc.dy;
+        const ax: f32 = @floatCast(anchor.x + sc.dx);
+        const ay: f32 = @floatCast(anchor.y + sc.dy);
         // Projected px for collision (view.origin is the screen center).
         const px: f32 = @floatCast(@as(f64, ax) * sc.world_to_px);
         const py: f32 = @floatCast(@as(f64, ay) * sc.world_to_px);
@@ -3113,6 +3117,45 @@ test "buildScene: a point symbol anchors exactly on its feature" {
     // A point placement is viewport-aligned by default (rotation-alignment
     // "auto"), so a turning view must NOT turn it.
     for (built.quads) |q| try std.testing.expectEqual(@as(u8, 0), q.flags & types.Flags.map_align);
+}
+
+test "buildScene: a symbol of the tile 0/0/0 stays on its point at zoom 18" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    const sheet_px = try a.alloc(u8, 8 * 8 * 4);
+    @memset(sheet_px, 255);
+    const sheet = try @import("util/png.zig").encode(a, sheet_px, 8, 8);
+    var sprite = try sprites.Sprite.load(std.testing.allocator, "{\"dot\": {\"x\": 0, \"y\": 0, \"width\": 8, \"height\": 8, \"pixelRatio\": 2}}", sheet);
+    defer sprite.deinit();
+    var style = try styles.parse(std.testing.allocator,
+        \\{"version": 8,
+        \\ "sources": {"signs": {"type": "vector", "tiles": ["x/{z}/{x}/{y}"]}},
+        \\ "layers": [{"id": "marks", "type": "symbol", "source": "signs",
+        \\   "source-layer": "marks",
+        \\   "layout": {"icon-image": "dot", "icon-allow-overlap": true}}]}
+    );
+    defer style.deinit();
+
+    // The point of the tile, and a view with its middle 101.3 px west and 50 px north of it.
+    const extent = 1 << 30;
+    const at = [2]i32{ 316_669_953, 410_065_409 };
+    const px = 1.0 / (512.0 * @exp2(18.0));
+    const tile = mvt.Tile{ .layers = &.{.{
+        .name = "marks",
+        .extent = extent,
+        .features = &.{.{ .geom_type = .point, .parts = &.{&.{.{ .x = at[0], .y = at[1] }}} }},
+    }} };
+    const built = try buildScene(a, &style, &.{.{ .id = .{ .z = 0, .x = 0, .y = 0 }, .tile = &tile }}, .{
+        .zoom = 18,
+        .origin = .{ .x = @as(f64, @floatFromInt(at[0])) / extent - 101.3 * px, .y = @as(f64, @floatFromInt(at[1])) / extent - 50 * px },
+    }, .{ .sprite = &sprite });
+    try std.testing.expectEqual(6, built.quads.len);
+    for (built.quads) |q| {
+        try std.testing.expectApproxEqAbs(101.3, q.x / px, 0.01);
+        try std.testing.expectApproxEqAbs(50, q.y / px, 0.01);
+    }
 }
 
 test "buildScene: line-placed symbols follow the line, point layers do not" {
