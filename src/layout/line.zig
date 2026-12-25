@@ -89,6 +89,10 @@ const ROUND_STEP_RAD = 0.4;
 /// loop must not emit millions of invisible quads).
 const MAX_DASH_CYCLES = 4096.0;
 
+/// The most dashes over one line. A pattern has as many dashes in a cycle as
+/// the style gives it, so the count of the cycles alone is no limit.
+const MAX_DASHES = 65536.0;
+
 /// |cross| below this between unit directions is "straight through".
 const STRAIGHT_EPS = 1e-12;
 
@@ -171,7 +175,8 @@ pub fn layoutLine(
             cum.appendAssumeCapacity(total);
         }
         if (!(total > 0)) continue;
-        if (total / pat.period > MAX_DASH_CYCLES) {
+        const cycles = total / pat.period;
+        if (cycles > MAX_DASH_CYCLES or cycles * @as(f64, @floatFromInt(pat.runs.len)) > MAX_DASHES) {
             // Sub-pixel dashes cannot show: draw solid instead.
             try strokeRun(&e, wpts.items, opts.closed, eps);
             continue;

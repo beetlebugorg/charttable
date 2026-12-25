@@ -167,13 +167,40 @@ const max_lines = 8;
 
 const Metrics = struct { width: f32, ascent: f32, descent: f32, inked: bool };
 
+/// The codepoints of text from a tile or a style, which can be any bytes. Each
+/// byte that is not part of a valid sequence is one U+FFFD.
+const Codepoints = struct {
+    text: []const u8,
+    i: usize = 0,
+
+    fn next(self: *Codepoints) ?u21 {
+        const rest = self.text[self.i..];
+        if (rest.len == 0) return null;
+        const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch 1;
+        if (n <= rest.len) {
+            if (std.unicode.utf8Decode(rest[0..n])) |cp| {
+                self.i += n;
+                return cp;
+            } else |_| {}
+        }
+        self.i += 1;
+        return std.unicode.replacement_character;
+    }
+};
+
 /// Advance width and ink extents of one line, in px at `scale`. Codepoints
 /// missing from the atlas advance by half an em (the tofu-free chart
 /// convention).
 fn measure(text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) Metrics {
     var m = Metrics{ .width = 0, .ascent = 0, .descent = 0, .inked = false };
-    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
-    while (it.nextCodepoint()) |cp| {
+    measureMore(&m, text, atlas, scale);
+    return m;
+}
+
+/// `measure` of a line that goes on with `text`.
+fn measureMore(m: *Metrics, text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) void {
+    var it = Codepoints{ .text = text };
+    while (it.next()) |cp| {
         const g = atlas.get(cp) orelse {
             m.width += glyph_em_px * 0.5 * scale;
             continue;
@@ -185,7 +212,6 @@ fn measure(text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) Metric
             m.inked = true;
         }
     }
-    return m;
 }
 
 /// Break `text` into display lines: hard breaks at "\n", then a greedy wrap
@@ -209,18 +235,25 @@ fn wrapLines(
         }
         var start: usize = 0; // line start in `para`
         var last_break: ?usize = null; // index of the last space seen after `start`
+        // The line so far, `para[start..seen]`. Each word is measured one time,
+        // and one time more after a break: a line can have 10^6 of them.
+        var so_far = measure("", atlas, scale);
+        var seen: usize = 0;
         var i: usize = 0;
         while (i <= para.len) : (i += 1) {
             const at_end = i == para.len;
             if (!at_end and para[i] != ' ') continue;
             // `para[start..i]` is the line with one more word on it.
-            if (measure(para[start..i], atlas, scale).width > max_px) {
+            measureMore(&so_far, para[seen..i], atlas, scale);
+            seen = i;
+            if (so_far.width > max_px) {
                 if (last_break) |b| {
                     if (n == max_lines) return n;
                     out[n] = para[start..b];
                     n += 1;
                     start = b + 1;
                     last_break = null;
+                    so_far = measure(para[start..i], atlas, scale);
                     // Re-test the tail against the limit on the next word.
                 }
             }
@@ -258,8 +291,8 @@ pub fn layoutText(
     // cut short for want of a glyph would otherwise never ask for the glyph
     // that would have let it fit.
     if (misses) |set| {
-        var scan = std.unicode.Utf8View.initUnchecked(text).iterator();
-        while (scan.nextCodepoint()) |cp| {
+        var scan = Codepoints{ .text = text };
+        while (scan.next()) |cp| {
             if (cp == '\n' or cp == ' ') continue;
             if (atlas.get(cp) != null) continue;
             set.put(gpa, cp, {}) catch {};
@@ -309,8 +342,8 @@ pub fn layoutText(
         box.x1 = @max(box.x1, dx + m.width);
 
         var pen: f32 = 0;
-        var it = std.unicode.Utf8View.initUnchecked(ln).iterator();
-        while (it.nextCodepoint()) |cp| {
+        var it = Codepoints{ .text = ln };
+        while (it.next()) |cp| {
             const g = atlas.get(cp) orelse {
                 pen += glyph_em_px * 0.5 * scale;
                 continue;
@@ -367,13 +400,15 @@ pub const LineOpts = struct {
 const Pt = struct { x: f64, y: f64 };
 
 /// Point and (un-normalized) tangent at arc distance `d` px along the walk.
-fn atArc(pts: []const Pt, arc: []const f64, d: f64) ?Placement {
+/// `from` is the segment of the last call: the walk only goes forward.
+fn atArc(pts: []const Pt, arc: []const f64, d: f64, from: *usize) ?Placement {
     if (pts.len < 2) return null;
     const total = arc[arc.len - 1];
     const dd = std.math.clamp(d, 0, total);
-    var i: usize = 0;
+    var i: usize = from.*;
     while (i + 1 < pts.len) : (i += 1) {
         if (dd <= arc[i + 1] or i + 2 == pts.len) {
+            from.* = i;
             const seg = arc[i + 1] - arc[i];
             const t: f64 = if (seg > 1e-12) (dd - arc[i]) / seg else 0;
             const dx = pts[i + 1].x - pts[i].x;
@@ -392,14 +427,16 @@ fn atArc(pts: []const Pt, arc: []const f64, d: f64) ?Placement {
 /// centered on `d`. The spec states text-max-angle as the change "between
 /// adjacent characters"; measuring the label's whole window is the same test
 /// for the curvature that actually breaks a label, and needs no per-glyph
-/// placement pass.
-fn turnWithin(pts: []const Pt, arc: []const f64, d: f64, window: f64) f64 {
+/// placement pass. `from` is the first segment of the last window: the walk
+/// only goes forward.
+fn turnWithin(pts: []const Pt, arc: []const f64, d: f64, window: f64, from: *usize) f64 {
     const lo = d - window * 0.5;
     const hi = d + window * 0.5;
     var total: f64 = 0;
     var prev: ?f64 = null;
-    for (0..pts.len - 1) |i| {
-        if (arc[i + 1] < lo or arc[i] > hi) continue;
+    while (from.* + 1 < pts.len and arc[from.* + 1] < lo) from.* += 1;
+    for (from.*..pts.len - 1) |i| {
+        if (arc[i] > hi) break;
         const dx = pts[i + 1].x - pts[i].x;
         const dy = pts[i + 1].y - pts[i].y;
         if (dx == 0 and dy == 0) continue;
@@ -414,6 +451,11 @@ fn turnWithin(pts: []const Pt, arc: []const f64, d: f64, window: f64) f64 {
     }
     return total;
 }
+
+/// The most anchors along one part. A line of a stranger can go over the
+/// whole range of 32 bits, which is a walk of 10^10 steps with nothing to
+/// draw. A part with more gets one anchor at its midpoint.
+const max_anchors: f64 = 65536;
 
 /// Walk a feature's parts by arc length and collect symbol anchors: the
 /// spec's symbol-placement "line" (every symbol-spacing px) and
@@ -469,10 +511,13 @@ pub fn placeAlongLine(
 
         const spacing = @max(1.0, opts.spacing_px);
         // Anchors this part offers, by arc distance.
-        var d: f64 = if (opts.center or total < spacing * 0.5) total * 0.5 else spacing * 0.5;
-        const step: f64 = if (opts.center or total < spacing * 0.5) std.math.inf(f64) else spacing;
+        const one = opts.center or total < spacing * 0.5 or total / spacing > max_anchors;
+        var d: f64 = if (one) total * 0.5 else spacing * 0.5;
+        const step: f64 = if (one) std.math.inf(f64) else spacing;
+        var seg: usize = 0;
+        var turn_seg: usize = 0;
         while (d <= total) : (d += step) {
-            const p = atArc(pts.items, arc.items, d) orelse break;
+            const p = atArc(pts.items, arc.items, d, &seg) orelse break;
             if (opts.tile_span > 0) {
                 // Half-open ownership in the tile's own frame.
                 if (p.x < 0 or p.x >= opts.tile_span or p.y < 0 or p.y >= opts.tile_span) continue;
@@ -480,7 +525,7 @@ pub fn placeAlongLine(
             if (opts.max_angle_deg > 0) {
                 const window = if (opts.window_px > 0) opts.window_px else spacing;
                 const limit = @as(f64, opts.max_angle_deg) * std.math.pi / 180.0;
-                if (turnWithin(pts.items, arc.items, d, window) > limit) continue;
+                if (turnWithin(pts.items, arc.items, d, window, &turn_seg) > limit) continue;
             }
             try out.append(gpa, p);
         }
@@ -498,6 +543,9 @@ pub const Collider = struct {
     /// of them, not just the cells a box covers: a distant box still
     /// converges onto this one after enough zoom out.
     recorded: std.ArrayList(Extents),
+    /// The recorded boxes that are not in `cells`: each one covers more than
+    /// `max_cells` of them.
+    wide: std.ArrayList(Box) = .empty,
 
     const Extents = struct { cx: f32, cy: f32, hx: f32, hy: f32 };
 
@@ -525,16 +573,44 @@ pub const Collider = struct {
         return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1;
     }
 
+    /// The most cells that one box is recorded in: a square of 2,048 px. A box
+    /// of `max_box_px` has 10^9 of them.
+    const max_cells = 1024;
+
+    const Cells = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+    /// The cells that a walkable box covers, or null for a wide one.
+    fn cellsOf(box: Box) ?Cells {
+        const c = Cells{
+            .x0 = @intFromFloat(@floor(box.x0 / CELL)),
+            .y0 = @intFromFloat(@floor(box.y0 / CELL)),
+            .x1 = @intFromFloat(@floor(box.x1 / CELL)),
+            .y1 = @intFromFloat(@floor(box.y1 / CELL)),
+        };
+        const w = @max(0, @as(i64, c.x1) - c.x0 + 1);
+        const h = @max(0, @as(i64, c.y1) - c.y0 + 1);
+        return if (w * h > max_cells) null else c;
+    }
+
     /// True when no recorded box overlaps `box`.
     fn fits(self: *const Collider, box: Box) bool {
-        const cx0: i32 = @intFromFloat(@floor(box.x0 / CELL));
-        const cy0: i32 = @intFromFloat(@floor(box.y0 / CELL));
-        const cx1: i32 = @intFromFloat(@floor(box.x1 / CELL));
-        const cy1: i32 = @intFromFloat(@floor(box.y1 / CELL));
-        var cy = cy0;
-        while (cy <= cy1) : (cy += 1) {
-            var cx = cx0;
-            while (cx <= cx1) : (cx += 1) {
+        for (self.wide.items) |b| {
+            if (overlaps(box, b)) return false;
+        }
+        const c = cellsOf(box) orelse {
+            const cx = (box.x0 + box.x1) * 0.5;
+            const cy = (box.y0 + box.y1) * 0.5;
+            const hx = (box.x1 - box.x0) * 0.5;
+            const hy = (box.y1 - box.y0) * 0.5;
+            for (self.recorded.items) |r| {
+                if (@abs(cx - r.cx) < hx + r.hx and @abs(cy - r.cy) < hy + r.hy) return false;
+            }
+            return true;
+        };
+        var cy = c.y0;
+        while (cy <= c.y1) : (cy += 1) {
+            var cx = c.x0;
+            while (cx <= c.x1) : (cx += 1) {
                 const cell = self.cells.get(key(cx, cy)) orelse continue;
                 for (cell.items) |b| {
                     if (overlaps(box, b)) return false;
@@ -546,19 +622,17 @@ pub const Collider = struct {
 
     /// Record `box` so later placements collide with it.
     fn record(self: *Collider, box: Box) !void {
-        const cx0: i32 = @intFromFloat(@floor(box.x0 / CELL));
-        const cy0: i32 = @intFromFloat(@floor(box.y0 / CELL));
-        const cx1: i32 = @intFromFloat(@floor(box.x1 / CELL));
-        const cy1: i32 = @intFromFloat(@floor(box.y1 / CELL));
-        var cy = cy0;
-        while (cy <= cy1) : (cy += 1) {
-            var cx = cx0;
-            while (cx <= cx1) : (cx += 1) {
-                const gop = try self.cells.getOrPut(key(cx, cy));
-                if (!gop.found_existing) gop.value_ptr.* = .empty;
-                try gop.value_ptr.append(self.gpa, box);
+        if (cellsOf(box)) |c| {
+            var cy = c.y0;
+            while (cy <= c.y1) : (cy += 1) {
+                var cx = c.x0;
+                while (cx <= c.x1) : (cx += 1) {
+                    const gop = try self.cells.getOrPut(key(cx, cy));
+                    if (!gop.found_existing) gop.value_ptr.* = .empty;
+                    try gop.value_ptr.append(self.gpa, box);
+                }
             }
-        }
+        } else try self.wide.append(self.gpa, box);
         try self.recorded.append(self.gpa, .{
             .cx = (box.x0 + box.x1) * 0.5,
             .cy = (box.y0 + box.y1) * 0.5,
@@ -640,6 +714,7 @@ pub const Collider = struct {
         while (it.next()) |cell| cell.deinit(self.gpa);
         self.cells.deinit();
         self.recorded.deinit(self.gpa);
+        self.wide.deinit(self.gpa);
     }
 };
 

@@ -697,12 +697,20 @@ fn mapAligned(sl: *const styles.Layer, name: []const u8, placement: Placement, a
     return placement.isLine();
 }
 
+/// The most pixels of all patterns of one scene, its raster tiles included:
+/// 256 MiB. A cell is drawn at `size / pixelRatio`, so a sheet of a few
+/// kilobytes with a ratio of 1/16 asks for 256 times its own pixels, for each
+/// name in its index.
+const max_pattern_px: usize = 1 << 26;
+
 /// Copy one sprite cell out of the sheet as an area-fill pattern cell,
 /// rescaled from atlas px to its ON-SCREEN period (scene.PatternCell: w and
 /// h ARE that period). Chart pattern cells are baked at ~2.8x, so the
 /// downscale is a box filter over the source footprint — a nearest-neighbor
 /// pick drops whole hatch strokes at that ratio.
-fn patternCell(arena: std.mem.Allocator, sp: *const sprites.Sprite, name: []const u8) ?types.PatternCell {
+///
+/// Null for a cell of more than `px_left` pixels.
+fn patternCell(arena: std.mem.Allocator, sp: *const sprites.Sprite, name: []const u8, px_left: usize) ?types.PatternCell {
     const rect = sp.cell(name) orelse return null;
     // Not just "> 0": the divide below turns a denormal ratio into a value
     // no integer type holds, and @intFromFloat traps on it. sprites bounds
@@ -712,6 +720,7 @@ fn patternCell(arena: std.mem.Allocator, sp: *const sprites.Sprite, name: []cons
     const ratio: f64 = rect.pixel_ratio;
     const dw: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(rect.w)) / ratio))));
     const dh: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(rect.h)) / ratio))));
+    if (@as(usize, dw) * dh > px_left) return null;
     const out = arena.alloc(u8, @as(usize, dw) * dh * 4) catch return null;
 
     for (0..dh) |dy| {
@@ -1680,7 +1689,9 @@ fn patternFor(
     if (ids.get(name)) |id| return id;
 
     const owned = arena.dupe(u8, name) catch return types.NO_PATTERN;
-    const cell = (if (assets.sprite) |sp| patternCell(arena, sp, name) else null) orelse {
+    var px_left = max_pattern_px;
+    for (patterns.items) |p| px_left -|= @as(usize, p.w) * p.h;
+    const cell = (if (assets.sprite) |sp| patternCell(arena, sp, name, px_left) else null) orelse {
         missing.put(arena, owned, {}) catch {};
         ids.put(arena, owned, types.NO_PATTERN) catch {};
         return types.NO_PATTERN;
@@ -3217,7 +3228,7 @@ test "sprite: a pixelRatio outside the band is refused before anything divides b
 
     // A ratio in band is still accepted, and still rescales.
     try sprite.addImage("ok", px, 4, 4, 2);
-    const c = patternCell(a, &sprite, "ok") orelse return error.NoCell;
+    const c = patternCell(a, &sprite, "ok", max_pattern_px) orelse return error.NoCell;
     try std.testing.expectEqual(@as(u32, 2), c.w);
     try std.testing.expectEqual(@as(u32, 2), c.h);
 
