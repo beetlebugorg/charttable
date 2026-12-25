@@ -423,3 +423,24 @@ test "parseWithType: zoom feeds one top-level curve only" {
     // plain parse (the style.zig path) keeps accepting bare zoom in filters
     _ = try exprs.parseText(a, "[\"<=\", [\"coalesce\", [\"get\", \"vz\"], 0], [\"zoom\"]]");
 }
+
+test "each evaluation has the whole limit, with one context for many features" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try exprs.parseText(a,
+        \\["concat", "Depth ", ["to-string", ["zoom"]], " m, sounding of the year 2026, source NOAA"]
+    );
+    // A scene has one context for all features of all its layers.
+    var ctx = eval_mod.Context{ .zoom = 12 };
+    for (0..5000) |_| {
+        const v = try eval_mod.eval(a, p.root, &ctx);
+        try std.testing.expectEqualStrings("Depth 12 m, sounding of the year 2026, source NOAA", v.string);
+    }
+    // And one evaluation over the limit still fails.
+    const long = try exprs.parseText(a,
+        \\["let", "a", ["concat", ["to-string", ["zoom"]], "0123456789abcdef"], ["let", "b", ["concat", ["var", "a"], ["var", "a"], ["var", "a"], ["var", "a"], ["var", "a"], ["var", "a"], ["var", "a"], ["var", "a"]], ["let", "c", ["concat", ["var", "b"], ["var", "b"], ["var", "b"], ["var", "b"], ["var", "b"], ["var", "b"], ["var", "b"], ["var", "b"]], ["let", "d", ["concat", ["var", "c"], ["var", "c"], ["var", "c"], ["var", "c"], ["var", "c"], ["var", "c"], ["var", "c"], ["var", "c"]], ["concat", ["var", "d"], ["var", "d"], ["var", "d"], ["var", "d"], ["var", "d"], ["var", "d"], ["var", "d"], ["var", "d"]]]]]]
+    );
+    try std.testing.expectError(error.Eval, eval_mod.eval(a, long.root, &ctx));
+    _ = try eval_mod.eval(a, p.root, &ctx);
+}

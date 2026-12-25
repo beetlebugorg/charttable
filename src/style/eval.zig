@@ -96,19 +96,28 @@ pub const Error = error{ Eval, OutOfMemory };
 /// (["get", ["concat", ...]]) evaluated to a string.
 fn propKey(a: std.mem.Allocator, prop: Expr.Prop, ctx: *Context) Error![]const u8 {
     const ke = prop.key_expr orelse return prop.key;
-    return switch (try eval(a, ke, ctx)) {
+    return switch (try evalNode(a, ke, ctx)) {
         .string => |s| s,
         else => error.Eval,
     };
 }
 
+/// One evaluation: the value of `e` for the feature and the zoom of `ctx`.
+/// Each call has the whole limit `max_made`. A scene keeps one context for
+/// all its features, so a limit that went on from call to call would end
+/// the texts of a tile after the first thousand labels.
 pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
+    ctx.budget = max_made;
+    return evalNode(a, e, ctx);
+}
+
+fn evalNode(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
     switch (e.*) {
         .literal => |v| return v,
         .get => |prop| {
             const key = try propKey(a, prop, ctx);
             if (prop.obj) |obj_e| {
-                const obj = try eval(a, obj_e, ctx);
+                const obj = try evalNode(a, obj_e, ctx);
                 const entries = switch (obj) {
                     .object => |entries| entries,
                     else => return error.Eval,
@@ -123,7 +132,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
         .has => |prop| {
             const key = try propKey(a, prop, ctx);
             if (prop.obj) |obj_e| {
-                const obj = try eval(a, obj_e, ctx);
+                const obj = try evalNode(a, obj_e, ctx);
                 const entries = switch (obj) {
                     .object => |entries| entries,
                     else => return error.Eval,
@@ -150,7 +159,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             return .null;
         },
         .feature_state => |key_e| {
-            const key = switch (try eval(a, key_e, ctx)) {
+            const key = switch (try evalNode(a, key_e, ctx)) {
                 .string => |s| s,
                 else => return error.Eval,
             };
@@ -167,7 +176,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             return f(ctx.feature.ptr);
         },
         .image_op => |name_e| {
-            const name = switch (try eval(a, name_e, ctx)) {
+            const name = switch (try evalNode(a, name_e, ctx)) {
                 .string => |s| s,
                 else => return error.Eval,
             };
@@ -188,17 +197,17 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             for (sections, 0..) |sec, i| {
                 var text: []const u8 = "";
                 var image: Value = .null;
-                const content = try eval(a, sec.content, ctx);
+                const content = try evalNode(a, sec.content, ctx);
                 if (isImageValue(content)) {
                     image = content;
                 } else {
                     text = try ctx.text(a, content);
                 }
                 var scale: Value = .null;
-                if (sec.font_scale) |e2| scale = try eval(a, e2, ctx);
+                if (sec.font_scale) |e2| scale = try evalNode(a, e2, ctx);
                 var font_stack: Value = .null;
                 if (sec.text_font) |e2| {
-                    const fonts = switch (try eval(a, e2, ctx)) {
+                    const fonts = switch (try evalNode(a, e2, ctx)) {
                         .array => |items| items,
                         else => return error.Eval,
                     };
@@ -213,7 +222,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                 }
                 var text_color: Value = .null;
                 if (sec.text_color) |e2| {
-                    const cv = try eval(a, e2, ctx);
+                    const cv = try evalNode(a, e2, ctx);
                     text_color = switch (cv) {
                         .color => cv,
                         .string => |cs| if (colors.parse(cs)) |c| .{ .color = c } else return error.Eval,
@@ -222,7 +231,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                 }
                 var valign: Value = .null;
                 if (sec.vertical_align) |e2| {
-                    const vv = try eval(a, e2, ctx);
+                    const vv = try evalNode(a, e2, ctx);
                     if (vv != .string) return error.Eval;
                     const s2 = vv.string;
                     if (!std.mem.eql(u8, s2, "bottom") and !std.mem.eql(u8, s2, "center") and !std.mem.eql(u8, s2, "top"))
@@ -243,7 +252,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             return .{ .object = root };
         },
         .number_format => |nf| {
-            const n = switch (try eval(a, nf.input, ctx)) {
+            const n = switch (try evalNode(a, nf.input, ctx)) {
                 .number => |x| x,
                 else => return error.Eval,
             };
@@ -252,7 +261,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             var prefix: []const u8 = "";
             var suffix: []const u8 = "";
             if (nf.currency) |ce| {
-                const code = switch (try eval(a, ce, ctx)) {
+                const code = switch (try evalNode(a, ce, ctx)) {
                     .string => |s| s,
                     else => return error.Eval,
                 };
@@ -261,21 +270,21 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                 min_frac = cur.digits;
                 max_frac = cur.digits;
             } else if (nf.unit) |ue| {
-                const name = switch (try eval(a, ue, ctx)) {
+                const name = switch (try evalNode(a, ue, ctx)) {
                     .string => |s| s,
                     else => return error.Eval,
                 };
                 suffix = unitOf(name) orelse return error.Eval;
             }
-            if (nf.min_frac) |me| min_frac = fracDigits(try eval(a, me, ctx)) orelse min_frac;
-            if (nf.max_frac) |me| max_frac = fracDigits(try eval(a, me, ctx)) orelse max_frac;
+            if (nf.min_frac) |me| min_frac = fracDigits(try evalNode(a, me, ctx)) orelse min_frac;
+            if (nf.max_frac) |me| max_frac = fracDigits(try evalNode(a, me, ctx)) orelse max_frac;
             if (max_frac < min_frac) max_frac = min_frac;
             const body = try formatDecimal(a, n, min_frac, max_frac);
             if (prefix.len == 0 and suffix.len == 0) return .{ .string = body };
             return .{ .string = try std.mem.concat(a, u8, &.{ prefix, body, suffix }) };
         },
         .within => |arg| {
-            const v = try eval(a, arg, ctx);
+            const v = try evalNode(a, arg, ctx);
             var polys: std.ArrayList(geojson.Polygon) = .empty;
             geojson.valueToPolygons(a, v, &polys) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -301,9 +310,9 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             const base = ctx.bindings.items.len;
             defer ctx.bindings.shrinkRetainingCapacity(base);
             for (l.values) |v| {
-                try ctx.bindings.append(a, try eval(a, v, ctx));
+                try ctx.bindings.append(a, try evalNode(a, v, ctx));
             }
-            return eval(a, l.body, ctx);
+            return evalNode(a, l.body, ctx);
         },
         .coalesce => |list| {
             // First non-null. Errors PROPAGATE (the reference only skips
@@ -311,7 +320,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             // expression) — generated dead branches survive because absent
             // properties are null, not errors.
             for (list) |sub| {
-                const v = try eval(a, sub, ctx);
+                const v = try evalNode(a, sub, ctx);
                 if (v == .null) continue;
                 if (isImageValue(v) and !imageAvailable(v)) continue;
                 return v;
@@ -320,34 +329,34 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
         },
         .case_op => |c| {
             for (c.conds, c.outs) |cond, out| {
-                const cv = try eval(a, cond, ctx);
+                const cv = try evalNode(a, cond, ctx);
                 if (cv != .boolean) return error.Eval; // conditions are typed
-                if (cv.boolean) return eval(a, out, ctx);
+                if (cv.boolean) return evalNode(a, out, ctx);
             }
-            return eval(a, c.fallback, ctx);
+            return evalNode(a, c.fallback, ctx);
         },
         .match_op => |m| {
-            const input = try eval(a, m.input, ctx);
+            const input = try evalNode(a, m.input, ctx);
             if (input == .string or input == .number) {
                 for (m.branches) |br| {
-                    if (br.label.eql(input)) return eval(a, br.out, ctx);
+                    if (br.label.eql(input)) return evalNode(a, br.out, ctx);
                 }
             }
-            return eval(a, m.fallback, ctx);
+            return evalNode(a, m.fallback, ctx);
         },
         .step_op => |s| {
-            const x = (try eval(a, s.input, ctx)).toNumber() catch return error.Eval;
+            const x = (try evalNode(a, s.input, ctx)).toNumber() catch return error.Eval;
             var idx: usize = 0;
             for (s.thresholds) |t| {
                 if (x >= t) idx += 1 else break;
             }
-            return eval(a, s.outputs[idx], ctx);
+            return evalNode(a, s.outputs[idx], ctx);
         },
         .interp => |ip| return evalInterpolate(a, ip, ctx),
         .op => |call| return evalOp(a, call, ctx),
         .assert_op => |asrt| {
             for (asrt.args) |sub| {
-                const v = eval(a, sub, ctx) catch continue;
+                const v = evalNode(a, sub, ctx) catch continue;
                 const ok = switch (asrt.kind) {
                     .number => v == .number,
                     .string => v == .string,
@@ -360,7 +369,7 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
         },
         .assert_array => |asrt| {
             for (asrt.args) |sub| {
-                const v = eval(a, sub, ctx) catch continue;
+                const v = evalNode(a, sub, ctx) catch continue;
                 if (arrayMatches(v, asrt.item, asrt.len)) return v;
             }
             return error.Eval;
@@ -368,15 +377,15 @@ pub fn eval(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
         .array_of => |list| {
             const items = try a.alloc(Value, list.len);
             for (list, 0..) |sub, i| {
-                items[i] = try eval(a, sub, ctx);
+                items[i] = try evalNode(a, sub, ctx);
                 try weigh(items[i], &ctx.budget);
             }
             return .{ .array = items };
         },
         .fallback_try => |f| {
-            return eval(a, f.attempt, ctx) catch |err| switch (err) {
+            return evalNode(a, f.attempt, ctx) catch |err| switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
-                error.Eval => eval(a, f.otherwise, ctx),
+                error.Eval => evalNode(a, f.otherwise, ctx),
             };
         },
     }
@@ -561,7 +570,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
     switch (op) {
         .all => {
             for (args) |sub| {
-                const v = try eval(a, sub, ctx);
+                const v = try evalNode(a, sub, ctx);
                 if (v != .boolean) return error.Eval;
                 if (!v.boolean) return Value.false_;
             }
@@ -569,7 +578,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
         },
         .any => {
             for (args) |sub| {
-                const v = try eval(a, sub, ctx);
+                const v = try evalNode(a, sub, ctx);
                 if (v != .boolean) return error.Eval;
                 if (v.boolean) return Value.true_;
             }
@@ -577,7 +586,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
         },
         .to_number => {
             for (args) |sub| {
-                const v = eval(a, sub, ctx) catch continue;
+                const v = evalNode(a, sub, ctx) catch continue;
                 const n = v.toNumber() catch continue;
                 return .{ .number = n };
             }
@@ -585,7 +594,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
         },
         .to_color => {
             for (args) |sub| {
-                const v = eval(a, sub, ctx) catch continue;
+                const v = evalNode(a, sub, ctx) catch continue;
                 switch (v) {
                     .color => return v,
                     .string => |s| if (colors.parse(s)) |c| return .{ .color = c },
@@ -602,7 +611,7 @@ fn evalOp(a: std.mem.Allocator, call: Expr.OpCall, ctx: *Context) Error!Value {
     // Everything else evaluates its arguments eagerly.
     var buf: [8]Value = undefined;
     const vs = if (args.len <= buf.len) buf[0..args.len] else try a.alloc(Value, args.len);
-    for (args, 0..) |sub, i| vs[i] = try eval(a, sub, ctx);
+    for (args, 0..) |sub, i| vs[i] = try evalNode(a, sub, ctx);
 
     switch (op) {
         .all, .any, .to_number, .to_color => unreachable,
@@ -1259,17 +1268,17 @@ fn cpToByte(s: []const u8, cp: usize) usize {
 }
 
 fn evalInterpolate(a: std.mem.Allocator, ip: Expr.Interp, ctx: *Context) Error!Value {
-    const x = (try eval(a, ip.input, ctx)).toNumber() catch return error.Eval;
+    const x = (try evalNode(a, ip.input, ctx)).toNumber() catch return error.Eval;
     const stops = ip.stops;
     // A number that is none compares false with each stop.
-    if (x <= stops[0] or stops.len == 1) return coerceInterpOutput(a, try eval(a, ip.outputs[0], ctx), ip.space, &ctx.budget);
-    if (x >= stops[stops.len - 1]) return coerceInterpOutput(a, try eval(a, ip.outputs[stops.len - 1], ctx), ip.space, &ctx.budget);
+    if (x <= stops[0] or stops.len == 1) return coerceInterpOutput(a, try evalNode(a, ip.outputs[0], ctx), ip.space, &ctx.budget);
+    if (x >= stops[stops.len - 1]) return coerceInterpOutput(a, try evalNode(a, ip.outputs[stops.len - 1], ctx), ip.space, &ctx.budget);
     var hi: usize = 1;
     while (stops[hi] < x) hi += 1;
     const lo = hi - 1;
     const t = interpFactor(ip.kind, x, stops[lo], stops[hi]);
-    const va = try eval(a, ip.outputs[lo], ctx);
-    const vb = try eval(a, ip.outputs[hi], ctx);
+    const va = try evalNode(a, ip.outputs[lo], ctx);
+    const vb = try evalNode(a, ip.outputs[hi], ctx);
     return lerpValueSpace(a, va, vb, t, ip.space, &ctx.budget);
 }
 
