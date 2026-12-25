@@ -636,6 +636,30 @@ export fn charttable_add_source_provided_opts(
     return OK;
 }
 
+/// Ask the host again for each tile of a source of
+/// charttable_add_source_provided. The picture stays until the answers are here.
+export fn charttable_refresh_source(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    const n = std.mem.span(name);
+    // A source that was taken away keeps its entry in the list below.
+    for (self.m.bound.items) |b| {
+        if (std.mem.eql(u8, b.name, n)) break;
+    } else return OK;
+    // The last one with a name has replaced the others.
+    var i = self.provided.items.len;
+    while (i > 0) {
+        i -= 1;
+        const pr = self.provided.items[i];
+        if (!std.mem.eql(u8, pr.name, n)) continue;
+        // No answer to an older request may pass for a new tile.
+        pr.provider.reset();
+        _ = self.m.refreshSource(n, pr.provider.source()) catch |e| return bindErr(e);
+        break;
+    }
+    return OK;
+}
+
 /// Take a source away with its tiles and its open requests. The next source
 /// gets its place.
 export fn charttable_remove_source(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
@@ -1750,6 +1774,26 @@ test "capi: a provided source parks, then lands when the host answers" {
     // A stray response is ignored rather than fatal.
     charttable_resource_respond(h, 999999, null, 0, 1);
     try testing.expectEqual(OK, charttable_tick(h, 16));
+
+    // The host has other tiles now, and gets each question again.
+    const before = ResourceProbe.seen;
+    try testing.expectEqual(OK, charttable_refresh_source(h, "no such source"));
+    try testing.expectEqual(OK, charttable_tick(h, 16));
+    try testing.expectEqual(before, ResourceProbe.seen);
+    try testing.expectEqual(OK, charttable_refresh_source(h, "remote"));
+    try testing.expectEqual(@as(c_int, 0), charttable_idle(h));
+    spins = 0;
+    while (spins < 3000 and charttable_idle(h) == 0) : (spins += 1) {
+        _ = charttable_tick(h, 16);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expectEqual(2 * before, ResourceProbe.seen);
+
+    // A source that is gone does not come back.
+    try testing.expectEqual(OK, charttable_remove_source(h, "remote"));
+    try testing.expectEqual(OK, charttable_refresh_source(h, "remote"));
+    for (0..20) |_| try testing.expectEqual(OK, charttable_tick(h, 16));
+    try testing.expectEqual(2 * before, ResourceProbe.seen);
 }
 
 // Symbols through the ABI. The library can hold a sprite the SURFACE has

@@ -252,6 +252,12 @@ typedef struct {
 int charttable_add_source_provided_opts(charttable *, const char *name,
                                         const charttable_provided_opts *);
 
+/* The host has other tiles for a source of charttable_add_source_provided, such
+ * as one more chart. The map asks again for each tile that the view needs, and
+ * the picture stays until the answers are here. An answer to an older request is
+ * ignored. Each other name does nothing and is no error. */
+int charttable_refresh_source(charttable *, const char *name);
+
 /* Take a source away, of any kind, with its tiles and its open requests. An
  * answer that comes later is ignored. A chart holds 8 sources, and this gives
  * the place back. Call it before you set the style of another publisher: two
