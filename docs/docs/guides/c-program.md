@@ -147,7 +147,7 @@ view.ppm: 800 x 600 pixels
 [{"layer":"fill-areas","type":"fill","index":1,"source-layer":"areas","id":null,"kind":"polygon","properties":{"color_token":"LANDA",...},"values":{"fill-color":"#bfbe8f","fill-opacity":1,"fill-pattern":null,"fill-sort-key":3000}}]
 ```
 
-`view.ppm` shows the land, the water, and the piers of the harbor:
+`view.ppm` shows the land, the water, and the piers of the harbor. The picture here is the same view, drawn with four times the pixels on each side and made smaller, so it is sharp on each display:
 
 ![The harbor of Annapolis: land, piers, depth areas, and the lines of a channel](../img/annapolis.png)
 
