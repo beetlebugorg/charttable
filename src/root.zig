@@ -83,4 +83,5 @@ test {
     _ = lock;
     _ = clock;
     _ = jsondepth;
+    _ = @import("stranger_test.zig");
 }
