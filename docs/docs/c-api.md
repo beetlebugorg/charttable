@@ -86,6 +86,7 @@ Two maps are independent, so two threads can use two maps at the same time. A ma
 | JSON of one property or filter | 1 MiB |
 | Levels of brackets in a JSON text | 128 |
 | Tile that the host gives | 32 MiB |
+| Side of a raster tile | 4,096 pixels |
 | Side of an image, a sprite sheet, or a glyph sheet | 16,384 pixels |
 
 `charttable_remove_source` takes a source away, and the next one gets its place.

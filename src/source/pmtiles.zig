@@ -134,8 +134,9 @@ fn deserializeDir(a: Allocator, buf: []const u8) ![]Entry {
     const n64 = try r.read();
     // Four varints of >= 1 byte per entry: a count past len/4 is corrupt, and
     // this guard keeps a hostile count from becoming a giant allocation.
-    if (n64 > buf.len / 4) return error.Malformed;
+    if (n64 > buf.len / 4 or n64 > max_entries) return error.Malformed;
     const entries = try a.alloc(Entry, @intCast(n64));
+    errdefer a.free(entries);
     var last: u64 = 0;
     for (entries) |*e| {
         last +%= try r.read();
@@ -148,12 +149,17 @@ fn deserializeDir(a: Allocator, buf: []const u8) ![]Entry {
         if (v == 0) {
             // tile57's reader underflowed on a leading 0 here; reject it.
             if (i == 0) return error.Malformed;
-            e.offset = entries[i - 1].offset + entries[i - 1].length;
+            e.offset = try after(entries[i - 1].offset, entries[i - 1].length);
         } else {
             e.offset = v - 1;
         }
     }
     return entries;
+}
+
+/// A place in the archive: an offset of a stranger plus another one.
+fn after(base: u64, n: u64) error{Malformed}!u64 {
+    return std.math.add(u64, base, n) catch error.Malformed;
 }
 
 /// Largest entry whose tile_id <= tid (binary search; dir is sorted).
@@ -182,6 +188,9 @@ fn findEntry(dir: []const Entry, tid: u64) ?usize {
 const max_directory_bytes: usize = 64 << 20;
 const max_metadata_bytes: usize = 4 << 20;
 const max_tile_bytes: usize = 32 << 20;
+/// Entries of one directory, and of all leaves that a reader keeps: 96 MiB.
+/// When the next leaf goes over it, the reader drops the leaves that it has.
+const max_entries: usize = 1 << 22;
 
 /// gzip-decompress `data` into at most `max` bytes; caller owns the result.
 /// Decompress only — the compress side stayed in tile57 (charttable never
@@ -272,9 +281,11 @@ pub const Reader = struct {
     // Deserialized leaf directories by leaf offset. A consumer probes a
     // reader once per (tile, pass); re-deserializing the same leaf into the
     // arena on EVERY probe grew it without bound on directory-heavy
-    // archives, so each leaf is decoded once and reused. Arena-backed
-    // (freed wholesale by deinit).
+    // archives, so each leaf is decoded once and reused. Each leaf is its own
+    // allocation, so that `dropLeaves` gives the memory back.
     leaves: std.AutoHashMapUnmanaged(u64, []Entry) = .empty,
+    /// The entries of all `leaves`. Above `max_entries` the leaves go.
+    leaf_entries: usize = 0,
     /// Guards the LAZY directory state above (`root`/`root_done`, `leaves`,
     /// and the arena they come from): tile workers reach one reader from
     /// several threads, and without this the first probe of a cold archive
@@ -289,7 +300,7 @@ pub const Reader = struct {
     /// Wrap caller-owned bytes (which must outlive the Reader).
     pub fn init(gpa: Allocator, bytes: []const u8) !Reader {
         const header = try Header.parse(bytes);
-        return .{ .bytes = bytes, .header = header, .arena = std.heap.ArenaAllocator.init(gpa) };
+        return .{ .bytes = bytes, .header = header, .arena = .init(gpa) };
     }
 
     /// Open an archive from a file path, memory-mapped rather than copied —
@@ -311,6 +322,7 @@ pub const Reader = struct {
 
     pub fn deinit(r: *Reader) void {
         r.arena.deinit();
+        r.dropLeaves();
         if (r.mapping) |m| unmap(m);
     }
 
@@ -323,20 +335,39 @@ pub const Reader = struct {
     // Decompress with the arena's CHILD allocator and free after decode, so
     // the arena retains only the Entry slices — an arena'd gzip output would
     // sit as dead weight in every touched reader for the life of the process.
-    fn decodeDir(r: *Reader, off: u64, len: u64) ![]Entry {
+    fn decodeDir(r: *Reader, a: Allocator, off: u64, len: u64) ![]Entry {
         const scratch = r.arena.child_allocator;
         const comp = r.header.internal_compression;
         const raw = try maybeDecompress(scratch, try r.slice(off, len), comp, max_directory_bytes);
         defer if (comp != .none) scratch.free(@constCast(raw));
-        return deserializeDir(r.arena.allocator(), raw);
+        return deserializeDir(a, raw);
     }
 
     fn ensureRoot(r: *Reader) ![]Entry {
         if (!r.root_done) {
-            r.root = try r.decodeDir(r.header.root_dir_offset, r.header.root_dir_length);
+            r.root = try r.decodeDir(r.arena.allocator(), r.header.root_dir_offset, r.header.root_dir_length);
             r.root_done = true;
         }
         return r.root;
+    }
+
+    /// Decode the leaf that `e` points at, and keep it. `dir_mu` is held.
+    fn readLeaf(r: *Reader, e: Entry) ![]Entry {
+        const gpa = r.arena.child_allocator;
+        const leaf = try r.decodeDir(gpa, try after(r.header.leaf_dir_offset, e.offset), e.length);
+        errdefer gpa.free(leaf);
+        if (r.leaf_entries + leaf.len > max_entries) r.dropLeaves();
+        try r.leaves.put(gpa, e.offset, leaf);
+        r.leaf_entries += leaf.len;
+        return leaf;
+    }
+
+    fn dropLeaves(r: *Reader) void {
+        const gpa = r.arena.child_allocator;
+        var it = r.leaves.valueIterator();
+        while (it.next()) |leaf| gpa.free(leaf.*);
+        r.leaves.clearAndFree(gpa);
+        r.leaf_entries = 0;
     }
 
     /// Raw (still tile-compressed) bytes for tile (z,x,y), or null if the
@@ -352,17 +383,11 @@ pub const Reader = struct {
             const e = dir[idx];
             if (e.run_length == 0) {
                 // Leaf directory pointer — decoded once per distinct leaf, then cached.
-                const a = r.arena.allocator();
-                const gop = try r.leaves.getOrPut(a, e.offset);
-                if (!gop.found_existing) {
-                    errdefer _ = r.leaves.remove(e.offset);
-                    gop.value_ptr.* = try r.decodeDir(r.header.leaf_dir_offset + e.offset, e.length);
-                }
-                dir = gop.value_ptr.*;
+                dir = r.leaves.get(e.offset) orelse try r.readLeaf(e);
                 continue;
             }
             if (tid < e.tile_id + e.run_length) {
-                return try r.slice(r.header.tile_data_offset + e.offset, e.length);
+                return try r.slice(try after(r.header.tile_data_offset, e.offset), e.length);
             }
             return null;
         }

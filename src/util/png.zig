@@ -126,6 +126,11 @@ pub fn looksLikePng(bytes: []const u8) bool {
 /// (inflate window, raw scanlines) are not individually freed. `Image.rgba`
 /// lives in the same arena.
 pub fn read(arena: std.mem.Allocator, bytes: []const u8) ReadError!Image {
+    return readWithin(arena, bytes, max_dim);
+}
+
+/// `read` of an image with no side longer than `side`.
+pub fn readWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) ReadError!Image {
     if (bytes.len < sig.len or !std.mem.eql(u8, bytes[0..sig.len], &sig))
         return error.Malformed;
 
@@ -166,7 +171,7 @@ pub fn read(arena: std.mem.Allocator, bytes: []const u8) ReadError!Image {
             width = std.mem.readInt(u32, data[0..4], .big);
             height = std.mem.readInt(u32, data[4..8], .big);
             if (width == 0 or height == 0) return error.Malformed;
-            if (width > max_dim or height > max_dim) return error.Unsupported;
+            if (width > side or height > side) return error.Unsupported;
             depth = data[8];
             color_type = data[9];
             channels = switch (color_type) {

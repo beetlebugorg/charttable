@@ -33,6 +33,8 @@ pub fn looksLikeWebp(bytes: []const u8) bool {
         std.mem.eql(u8, bytes[8..12], "WEBP");
 }
 
+const max_dim: u32 = 16384;
+
 pub const Image = struct {
     w: u32,
     h: u32,
@@ -43,20 +45,25 @@ pub const Image = struct {
 /// Decode to RGBA8. The pixels are copied out of libwebp's buffer into
 /// `arena` so the caller's memory rules are the same as for PNG.
 pub fn decode(arena: std.mem.Allocator, bytes: []const u8) Error!Image {
+    return decodeWithin(arena, bytes, max_dim);
+}
+
+/// `decode` of an image with no side longer than `side`.
+pub fn decodeWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) Error!Image {
     if (!have) return error.Unsupported;
     if (!looksLikeWebp(bytes)) return error.Unsupported;
 
     var w: c_int = 0;
     var h: c_int = 0;
     if (c.WebPGetInfo(bytes.ptr, bytes.len, &w, &h) == 0) return error.Malformed;
-    if (w <= 0 or h <= 0 or w > 16384 or h > 16384) return error.Unsupported;
+    if (w <= 0 or h <= 0 or w > side or h > side) return error.Unsupported;
 
     // WebPDecodeRGBA writes the DECODED dimensions back into w and h, so the
     // check above was made against WebPGetInfo's answer and no longer covers
     // the numbers the allocation below uses. Check the ones that survived.
     const pixels = c.WebPDecodeRGBA(bytes.ptr, bytes.len, &w, &h) orelse return error.Malformed;
     defer c.WebPFree(pixels);
-    if (w <= 0 or h <= 0 or w > 16384 or h > 16384) return error.Unsupported;
+    if (w <= 0 or h <= 0 or w > side or h > side) return error.Unsupported;
 
     const n = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
     const out = try arena.alloc(u8, n);

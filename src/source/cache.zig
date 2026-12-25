@@ -119,7 +119,8 @@ pub const Image = struct {
 /// time. It allocates the pixels from `arena`, and gives null for a picture
 /// that it cannot read. `ptr` must live until `Cache.deinit`.
 pub const Decoder = struct {
-    /// The longest side of a picture. A file names its size in its first
+    /// The longest side of a raster tile, from this decoder or from the ones
+    /// of charttable. A file names its size in its first
     /// bytes, so a broken one of a few bytes could ask for gigabytes.
     pub const max_dim: u32 = 4096;
 
@@ -157,25 +158,28 @@ pub const PmtilesSource = struct {
     }
 
     pub fn source(self: *PmtilesSource, encoding: Encoding, maxzoom: u8) Source {
+        const deepest = @min(maxzoom, self.reader.header.max_zoom, max_key_zoom);
         return .{
             .ptr = self,
             .fetch = fetch,
             .kind = .vector,
             .encoding = encoding,
-            .minzoom = self.reader.header.min_zoom,
-            .maxzoom = @min(maxzoom, self.reader.header.max_zoom),
+            // A broken header can have its zooms upside down.
+            .minzoom = @min(self.reader.header.min_zoom, deepest),
+            .maxzoom = deepest,
         };
     }
 
     /// The same archive read as a RASTER source: its tiles are PNG images
     /// (pmtiles TileType.png), decoded by util/png.zig.
     pub fn rasterSource(self: *PmtilesSource, maxzoom: u8) Source {
+        const deepest = @min(maxzoom, self.reader.header.max_zoom, max_key_zoom);
         return .{
             .ptr = self,
             .fetch = fetch,
             .kind = .raster,
-            .minzoom = self.reader.header.min_zoom,
-            .maxzoom = @min(maxzoom, self.reader.header.max_zoom),
+            .minzoom = @min(self.reader.header.min_zoom, deepest),
+            .maxzoom = deepest,
         };
     }
 };
@@ -273,7 +277,7 @@ pub const PmtilesLibrary = struct {
     pub fn deepestZoom(self: *const PmtilesLibrary) u8 {
         var z: u8 = 0;
         for (self.entries.items) |e| z = @max(z, e.max_zoom);
-        return z;
+        return @min(z, max_key_zoom);
     }
 
     /// Does the archive's box overlap the tile's at all?
@@ -422,6 +426,9 @@ pub const PmtilesLibrary = struct {
 
 /// How many sources one Cache can hold, fixed by the width of `Key.source`.
 pub const max_sources: usize = 1 << @bitSizeOf(@FieldType(Key, "source"));
+
+/// The deepest zoom that has room in a `Key` for its x and y.
+const max_key_zoom: u8 = @bitSizeOf(@FieldType(Key, "x"));
 
 /// One cached tile, addressed by source index and tile id. 64 bits so the
 /// slot table keys on a scalar.
@@ -1031,17 +1038,17 @@ pub const Cache = struct {
     fn decodeImage(self: *const Cache, a: Allocator, bytes: []const u8) ?Image {
         if (webp.looksLikeWebp(bytes)) {
             // Elevation tiles in particular are usually WebP.
-            if (webp.decode(a, bytes)) |i| {
+            if (webp.decodeWithin(a, bytes, Decoder.max_dim)) |i| {
                 return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
             } else |e| if (e != error.Unsupported) return null;
         } else if (png.looksLikePng(bytes)) {
             if (libpng.have) {
                 // Measured about 1.6x our own reader on a real palette tile,
                 // and it reads the shapes ours declines.
-                if (libpng.decode(a, bytes)) |i| {
+                if (libpng.decodeWithin(a, bytes, Decoder.max_dim)) |i| {
                     return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
                 } else |e| if (e != error.Unsupported) return null;
-            } else if (png.read(a, bytes)) |i| {
+            } else if (png.readWithin(a, bytes, Decoder.max_dim)) |i| {
                 return .{ .w = i.w, .h = i.h, .rgba = i.rgba };
             } else |e| if (e != error.Unsupported) return null;
         }

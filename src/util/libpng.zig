@@ -38,7 +38,14 @@ pub const Image = struct {
 const ihdr_depth = 24;
 const ihdr_interlace = 28;
 
+const max_dim: u32 = 16384;
+
 pub fn decode(arena: std.mem.Allocator, bytes: []const u8) Error!Image {
+    return decodeWithin(arena, bytes, max_dim);
+}
+
+/// `decode` of an image with no side longer than `side`.
+pub fn decodeWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) Error!Image {
     if (!have) return error.Unsupported;
 
     var image: c.png_image = std.mem.zeroes(c.png_image);
@@ -49,7 +56,7 @@ pub fn decode(arena: std.mem.Allocator, bytes: []const u8) Error!Image {
     // On any later failure libpng wants this called to release its state.
     errdefer c.png_image_free(&image);
 
-    if (image.width == 0 or image.height == 0 or image.width > 16384 or image.height > 16384) {
+    if (image.width == 0 or image.height == 0 or image.width > side or image.height > side) {
         c.png_image_free(&image);
         return error.Malformed;
     }

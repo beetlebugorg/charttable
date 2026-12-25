@@ -124,6 +124,10 @@ A tile or a style can come from the network, so the library limits its size befo
 | The JSON of one property or filter | 1 MiB |
 | One answer for a tile | 32 MiB |
 | One tile of an archive, after gzip | 32 MiB |
-| One side of an image | 16,384 pixels |
+| One side of a raster tile | 4,096 pixels |
+| One side of a sprite sheet or a glyph sheet | 16,384 pixels |
+| Pattern cells of one scene, together with its raster tiles | 67,108,864 pixels |
+| Entries of one archive directory | 4,194,304 |
+| Text and lists that one evaluation of an expression makes | 65,536 bytes and places |
 
-The tests give cut and damaged tiles and archives to the decoders, which must give an error and not stop the program. [SECURITY.md](https://github.com/beetlebugorg/charttable/blob/main/SECURITY.md) tells how to report a fault.
+The tests give cut and damaged tiles and archives to the decoders, which must give an error and not stop the program. `src/stranger_test.zig` changes true examples at random and has the worst inputs that were found. [SECURITY.md](https://github.com/beetlebugorg/charttable/blob/main/SECURITY.md) tells how to report a fault.
