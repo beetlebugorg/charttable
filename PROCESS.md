@@ -99,7 +99,7 @@ A release comes out each morning, after the QA pass of the night.
 3. A fault that stops the release gets a fix PR, and the fix goes through the loop. Each other fault gets an issue with a milestone and a line in the known limits of the notes.
 4. The coordinator makes the version PR with the notes and lands it.
 5. The coordinator waits for a green CI run of `main`, and tells the owner. The owner tags. The release workflow builds each target and makes a draft release with `SHA256SUMS` and a build attestation for each file.
-6. The owner runs `tclsh scripts/release-sign.tcl VERSION` on his own machine. It checks that GitHub built each file of the draft from the tag, checks the sums, signs `SHA256SUMS` with the key of `scripts/release-key.txt`, and prints the address of the run. The owner approves the job publish there (the environment `release`). It checks the signature again, and makes the draft public. The workflow holds no key, so no agent and no token can publish a release.
+6. The owner runs `tclsh scripts/release-sign.tcl VERSION` on a computer of the owner. It checks that GitHub built each file of the draft from the tag, checks the sums, signs `SHA256SUMS` with the key of `scripts/release-key.txt`, and prints the address of the run. The owner approves the job publish there (the environment `release`). It checks the signature again, and makes the draft public. The workflow holds no key, so a release that the owner did not sign has no valid signature. A token that can write the repository can still publish a draft or push a tag, so the signature, and not the workflow, is the gate.
 7. The coordinator checks the packages, and adds the highlights to the release notes.
 8. The workers do not stop for a release.
 
