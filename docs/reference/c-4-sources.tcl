@@ -103,7 +103,7 @@ command charttable_add_source_provided_opts {
 
         The zoom range has a limit of 22. A `maxzoom` below `minzoom` counts as `minzoom`. Above `maxzoom` the map draws the tiles of `maxzoom` larger.
 
-        A second call with the same name replaces the earlier binding, and the map keeps the tiles that it has. When the source has other tiles now, call `charttable_remove_source` before.
+        A second call with the same name replaces the earlier binding, and the map keeps the tiles that it has. When the source has other tiles now, call `charttable_refresh_source`.
     }
     argument name { summary {The name of the source in the style. The call copies it.} }
     argument opts { summary {A [`charttable_provided_opts`](../../c-api/#structs), or NULL for vector tiles, MVT, and the zoom levels 0 to 22. The call copies it.} }
@@ -120,6 +120,33 @@ command charttable_add_source_provided_opts {
     zig {
         synopsis {pub fn bindProvider(self: *Map, name: []const u8, p: *providers.Provider) !usize}
         description {Set the fields `kind`, `encoding`, `minzoom`, `maxzoom`, `tile_size`, and `bounds` of the provider before the call. `bounds` is the area with data, in world fractions, and limits the requests. It has no C form.}
+    }
+}
+
+command charttable_refresh_source {
+    group {c:Sources}
+    synopsis {int charttable_refresh_source(charttable *, const char *name);}
+    summary {Asks the host again for the tiles of a source, and keeps the picture until they are here.}
+    description {
+        Call it when the host has other tiles for a source of `charttable_add_source_provided`, such as a library with one more chart. The map asks again for each tile that the view needs. The old tiles show until the new ones are here, so the map does not blink.
+
+        An answer to an older request is ignored. For an archive and for a name with no source, the call does nothing and gives `CHARTTABLE_OK`.
+    }
+    argument name { summary {The name of the source.} }
+    returns {`CHARTTABLE_OK`, or a negative status.}
+    status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
+    code c {
+        /* The program made new tiles for the source "osm". */
+        charttable_refresh_source(ct, "osm");
+    }
+    see {charttable_add_source_provided charttable_remove_source}
+    zig {
+        synopsis {pub fn refreshSource(self: *Map, name: []const u8, src: caches.Source) !usize}
+        description {Call `Provider.reset` before, so that no older answer counts. Give the source of the provider with `Provider.source`.}
+        code {
+            tiles.reset();
+            _ = try map.refreshSource("osm", tiles.source());
+        }
     }
 }
 

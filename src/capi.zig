@@ -636,6 +636,27 @@ export fn charttable_add_source_provided_opts(
     return OK;
 }
 
+/// Ask the host again for each tile of a source of
+/// charttable_add_source_provided. The picture stays until the answers are here.
+export fn charttable_refresh_source(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
+    const self = locked(h) orelse return ERR_HANDLE;
+    defer self.mu.unlock();
+    const n = std.mem.span(name);
+    const now = for (self.m.bound.items) |b| {
+        if (std.mem.eql(u8, b.name, n)) break self.m.cache.sources.items[b.index].ptr;
+    } else return OK;
+    // The provider that the map reads now, and not each one with this name: an
+    // archive can have the name of a provider that was taken away.
+    for (self.provided.items) |pr| {
+        if (now != @as(?*anyopaque, &pr.provider)) continue;
+        // No answer to an older request may pass for a new tile.
+        pr.provider.reset();
+        _ = self.m.refreshSource(n, pr.provider.source()) catch |e| return bindErr(e);
+        break;
+    }
+    return OK;
+}
+
 /// Take a source away with its tiles and its open requests. The next source
 /// gets its place.
 export fn charttable_remove_source(h: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_int {
@@ -1750,6 +1771,58 @@ test "capi: a provided source parks, then lands when the host answers" {
     // A stray response is ignored rather than fatal.
     charttable_resource_respond(h, 999999, null, 0, 1);
     try testing.expectEqual(OK, charttable_tick(h, 16));
+
+    // The host has other tiles now, and gets each question again.
+    const before = ResourceProbe.seen;
+    try testing.expectEqual(OK, charttable_refresh_source(h, "no such source"));
+    try testing.expectEqual(OK, charttable_tick(h, 16));
+    try testing.expectEqual(before, ResourceProbe.seen);
+    try testing.expectEqual(OK, charttable_refresh_source(h, "remote"));
+    try testing.expectEqual(@as(c_int, 0), charttable_idle(h));
+    spins = 0;
+    while (spins < 3000 and charttable_idle(h) == 0) : (spins += 1) {
+        _ = charttable_tick(h, 16);
+        @import("util/lock.zig").sleepMs(1);
+    }
+    try testing.expectEqual(2 * before, ResourceProbe.seen);
+
+    // A source that is gone does not come back.
+    try testing.expectEqual(OK, charttable_remove_source(h, "remote"));
+    try testing.expectEqual(OK, charttable_refresh_source(h, "remote"));
+    for (0..20) |_| try testing.expectEqual(OK, charttable_tick(h, 16));
+    try testing.expectEqual(2 * before, ResourceProbe.seen);
+}
+
+test "capi: a refresh leaves an archive that has the name of an earlier provider" {
+    const gpa = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const bytes = try pmtiles.testBuildArchive(arena.allocator(), &.{.{ .z = 0, .x = 0, .y = 0, .payload = "x" }}, .{});
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.pmtiles", .data = bytes });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPathFile(testing.io, "a.pmtiles", &buf);
+    const path = try gpa.dupeSentinel(u8, buf[0..n], 0);
+    defer gpa.free(path);
+
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    const self: *Handle = @ptrCast(@alignCast(h));
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "s"));
+    try testing.expectEqual(OK, charttable_remove_source(h, "s"));
+    try testing.expectEqual(OK, charttable_add_source_pmtiles(h, "s", path.ptr));
+    const i = self.m.bound.items[0].index;
+    const at = self.m.cache.sources.items[i].ptr;
+    try testing.expectEqual(OK, charttable_refresh_source(h, "s"));
+    try testing.expectEqual(at, self.m.cache.sources.items[i].ptr);
+
+    // Of two providers with one name, the second one answers.
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "t"));
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "t"));
+    const k = self.m.bound.items[1].index;
+    try testing.expectEqual(OK, charttable_refresh_source(h, "t"));
+    try testing.expectEqual(@as(?*anyopaque, &self.provided.items[2].provider), self.m.cache.sources.items[k].ptr);
 }
 
 // Symbols through the ABI. The library can hold a sprite the SURFACE has
