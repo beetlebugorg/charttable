@@ -37,7 +37,9 @@
 # branch: -publish takes from DIR only the states of the checks, and
 # pushes, comments, and records a failure itself (land::publish). A tip in
 # tools/land-hold.txt on main never lands: the first word of each line is
-# the full hash of a tip. -once makes one round of -watch.
+# the full hash of a tip. -once makes one round of -watch. -publish lands
+# no branch that changes `.github/` or tools/land.tcl (lockGlobs): such a
+# change moves the power of the lander, and lands only by hand.
 #
 # The checks of a branch take the longest in three places: the tests,
 # the tests with OpenGL ES, and the builds for other systems (cross). Each
@@ -170,6 +172,10 @@ namespace eval land {
     variable repo beetlebugorg/charttable
     variable root [file dirname [file dirname [file normalize [info script]]]]
     variable deep {build.zig build.zig.zon build/** .github/workflows/** tools/land.tcl}
+    # The lock of the publish job: a change of these files changes the power
+    # of the lander itself (a workflow, or the code that pushes with its
+    # rights), so -publish never lands it. They land only by hand.
+    variable lockGlobs {.github/** tools/land.tcl}
     variable quietGlobs {
         *.md LICENSE .gitignore .github/ISSUE_TEMPLATE/** tools/land-hold.txt
     }
@@ -328,6 +334,17 @@ proc land::checksOf {path files all} {
     set want [concat $always build]
     foreach n [plan $files 0] {if {$n in {test gles shared conform lander}} {lappend want $n}}
     lmap n [dict keys $checks] {if {$n ni $want} continue; set n}
+}
+
+# The files of BASE..TIP that only a land by hand may change (lockGlobs).
+# --no-renames: a workflow with a new name is a workflow deleted and one
+# added, and both count.
+proc land::locked {base tip} {
+    variable lockGlobs
+    lmap f [split [git diff --name-only --no-renames $base $tip] \n] {
+        if {$f eq "" || ![matches $lockGlobs $f]} continue
+        set f
+    }
 }
 
 # The words of a comment for the way PATH.
@@ -1555,6 +1572,21 @@ proc land::publish {dir} {
                     set c [dict get $it commit]
                     if {![llength [unsigned $base $c]]} continue
                     tell $state [issues $base $c] "The land of `[dict get $it branch]` ([string range $c 0 9]) failed: $why." 0
+                    failedAt $state $c $why
+                }
+                puts "land: $name: $why"
+                dropReq $state $name
+                continue
+            }
+            # The lock, right before the push: this code comes from main, so a
+            # branch cannot take it out.
+            set lock [locked $base [exec git -C $wt rev-parse HEAD]]
+            if {[llength $lock]} {
+                catch {git worktree remove --force $wt}
+                set why "it changes [join [lmap f $lock {string cat `$f`}] {, }]. A change of `.github/` or of `tools/land.tcl` lands only by hand, after a read for security"
+                foreach it $items {
+                    set c [dict get $it commit]
+                    tell $state [issues $base $c] "The land of `[dict get $it branch]` ([string range $c 0 9]) stopped: $why." 0
                     failedAt $state $c $why
                 }
                 puts "land: $name: $why"
