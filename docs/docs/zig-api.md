@@ -122,6 +122,7 @@ A host that draws does these steps for each frame:
 | `needsRebuild` | Is true when the view left the area or the zoom of the scene. |
 | `buildZoom` | Gives the zoom of the next build: the camera zoom in steps of `Options.zoom_quantum`. |
 | `buildTargetZoom` | Is the old name of `buildZoom`. |
+| `tileLevel` | Gives the level of the 512-pixel tiles that the map draws. Ask your own data about a point at this level, and the answer is about the picture on the screen. |
 | `frameStale` | Is true when the camera or the scene is different from the last `markDrawn`. It ignores the work that waits. |
 | `drawnView`, `markDrawnAs` | Are `markDrawn` in two steps, for a host that presents without its lock: get the view before the frame, and give it back after the frame. |
 | `uniforms` | Gives the uniform block for the camera of this moment. |
