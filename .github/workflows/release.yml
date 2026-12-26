@@ -1,16 +1,22 @@
 name: Release
 
-# Push a `vX.Y.Z` tag to cut a release. That is the whole procedure: the tag is
-# the version, so no file needs a bump first. Every supported target is built,
-# the archives are attached to a GitHub release, and the Homebrew tap is
-# updated. A tag carrying a suffix (`v0.2.0-rc1`) publishes as a prerelease and
-# leaves the tap alone — use one to prove the matrix before the real tag.
+# Push a `vX.Y.Z` tag to cut a release: the tag is the version, so no file
+# needs a bump first. Every supported target is built, and the archives go
+# into a DRAFT release with SHA256SUMS and a build attestation of GitHub for
+# each file. The workflow holds no signing key. The owner runs
+# `tclsh scripts/release-sign.tcl VERSION` on his own machine: it checks the
+# attestations and the sums, signs SHA256SUMS with the key of
+# scripts/release-key.txt, and uploads SHA256SUMS.sig. Then the owner
+# approves the job publish (the environment `release`), which checks the
+# signature and makes the draft public (scripts/release-publish.tcl). A tag
+# with a suffix (`v1.0.0-alpha1`) becomes a prerelease and leaves the
+# Homebrew tap alone.
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -29,10 +35,10 @@ jobs:
           - { target: x86_64-windows-gnu, os: ubuntu-latest }
           - { target: aarch64-windows-gnu, os: ubuntu-latest }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Zig
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
@@ -62,48 +68,92 @@ jobs:
       - name: Package
         run: scripts/package-release.sh "${GITHUB_REF_NAME#v}" "${{ matrix.target }}" "${{ matrix.deb }}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: dist/*
 
-  release:
+  # The files go into a draft. A release that is public already keeps its
+  # files: a new version is a new tag.
+  draft:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # The build attestations, which scripts/release-sign.tcl checks.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
 
       - name: Checksums
-        run: cd dist && shasum -a 256 charttable-* libcharttable-* > SHA256SUMS
+        # Each file, so the check of the owner finds no file without its sum.
+        run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
-      - name: Publish
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # A release may already exist: cutting one from the web UI is what
-          # created the tag that started this run, and a re-run after a failed
-          # leg lands here twice. Attach to it instead of failing on the 422,
-          # and leave hand-written notes alone.
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          set -eu
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::the release $GITHUB_REF_NAME is public: its files do not change. Make a new version."
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag \
+            gh release create "$GITHUB_REF_NAME" --draft --generate-notes --verify-tag \
               ${{ contains(github.ref_name, '-') && '--prerelease' || '' }} \
               dist/*
           fi
 
+  # The run waits here, up to 30 days, until the owner approves the
+  # environment `release`. The draft goes public only with the signature of
+  # the owner (scripts/release-publish.tcl).
+  publish:
+    needs: draft
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      # The rules of the environment.
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Check the signature of the owner and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          command -v tclsh > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq tcl > /dev/null; }
+          tclsh scripts/release-publish.tcl "${GITHUB_REF_NAME#v}" "$(git rev-parse HEAD)" --repo "$GITHUB_REPOSITORY"
+
   homebrew:
-    needs: release
+    needs: publish
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
