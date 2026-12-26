@@ -45,8 +45,8 @@
 #    so the branch must be pushed before it lands. The lander writes no
 #    commit, so each commit keeps the signature of its author.
 # 3. Find the areas of the changed files (the table areas below), and
-#    run the checks of each area, in the order of the table checks. fmt
-#    and repo run always. Each check runs under systemd-run with a
+#    run the checks of each area, in the order of the table checks. fmt,
+#    repo, and docs run always. Each check runs under systemd-run with a
 #    memory cap of 6 GB and no swap, when systemd-run is on the PATH.
 # 4. A check that fails runs on main too, at the same commit. When each
 #    failed check fails on main too, the land goes on, and the output and
@@ -121,13 +121,14 @@ namespace eval land {
     variable checks {
         fmt     {{} {"$ZIG" fmt --check src/ build/ build.zig}}
         repo    {{} {tclsh tools/check-repo.tcl && tclsh tools/test/land.tcl}}
+        docs    {{} {scripts/docs-check.sh && tclsh tools/check-reference.tcl}}
         test    {{} {"$ZIG" build install test}}
         gles    {{} {if [ "$(uname)" = Darwin ]; then "$ZIG" build lib -Dgpu=gles -Dcodec-source -Dtarget=x86_64-linux-gnu --prefix .land-gles && rm -rf .land-gles; else "$ZIG" build install test -Dgpu=gles; fi}}
         shared  {{} {"$ZIG" build shared}}
         conform {{} {tclsh tools/conformance.tcl}}
         cross   {{} {for t in x86_64-linux-gnu aarch64-linux-gnu x86_64-windows-gnu aarch64-windows-gnu; do "$ZIG" build lib shared -Doptimize=fast -Dcodec-source -Dtarget=$t --prefix .land-cross/$t || exit 1; done; rm -rf .land-cross}}
     }
-    variable always {fmt repo}
+    variable always {fmt repo docs}
     # A failure of test never counts as "fails on main too": with test red
     # on main, only a branch that makes it pass lands.
     variable mustPass {test}
