@@ -1895,7 +1895,7 @@ proc land::main {argv} {
     if {[dict get $o only] eq "full"} {dict set o fullpath 1}
     puts "land: watch [remote] for branches land/NAME, each [dict get $o every] s"
     while 1 {
-        if {[catch {git fetch -q --prune [remote] +refs/heads/land/*:refs/remotes/origin/land/*} err]} {
+        if {[catch {git fetch -q --prune [remote] +refs/heads/land/*:refs/remotes/origin/land/* +refs/heads/main:refs/remotes/origin/main} err]} {
             puts "land: fetch failed: $err"
         }
         set failed [held]
@@ -1927,6 +1927,10 @@ proc land::main {argv} {
         if {$ice ne ""} {puts "land: main is frozen at [string range $ice 0 9] (the branch land-freeze): only land/fix-* lands"}
         foreach {name sha} [split $lines " \n"] {
             if {$name eq "" || $sha in $failed} continue
+            # A tip that main has already has nothing to land: an old branch
+            # that nobody deleted. It gets no pass and no entry in failed,
+            # and -waiting does not name it.
+            if {![catch {git merge-base --is-ancestor $sha origin/main}]} continue
             if {$ice ne "" && ![repair $name]} continue
             # -only: the branches of one way. An error of git counts as full.
             # A deferred branch counts as full, so a full run picks it up.

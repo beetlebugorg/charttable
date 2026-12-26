@@ -600,6 +600,24 @@ lassign [land -first] rc out
 check "first: only with -watch" [list $rc [lindex [split $out \n] 0]] {1 {land: -first and -take go with -watch}}
 foreach b [heads] {g push -q origin --delete land/$b}
 
+# A branch whose tip main has already: an old one that nobody deleted. No
+# pass takes it, -first does not name it, and it is not in failed.
+g fetch -q origin
+g push -q origin refs/remotes/origin/main:refs/heads/land/z-old
+g push -q origin refs/remotes/origin/main~1:refs/heads/land/z-older
+set h [file join $tmp h93]; file delete -force $h
+lassign [land -watch -once -first] rc out
+check "on main: -first names no branch" [lsearch -all -inline [split $out \n] first:*] {}
+lassign [land -watch -once -handoff $h] rc out
+check "on main: no pass" [glob -nocomplain -directory $h *.land] {}
+check "on main: not in failed" [expr {[g rev-parse origin/main] in [failedTips] || [g rev-parse origin/main~1] in [failedTips]}] 0
+lassign [land -waiting] rc out
+check "on main: -waiting names none" [list $rc $out] {0 {}}
+set new [branch land/z-new [list src/z.zig "// z\n"]]
+lassign [land -watch -once -first] rc out
+check "on main: a new branch beside them is the first" [lsearch -all -inline [split $out \n] first:*] [list "first: land/z-new@$new"]
+foreach b [heads] {g push -q origin --delete land/$b}
+
 # -check: only with -dry, and only names of checks.
 lassign [land HEAD -check fmt] rc out
 check "check: -check without -dry stops" [list $rc [lindex [split $out \n] 0]] {1 {land: -check goes only with -dry}}
