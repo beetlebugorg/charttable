@@ -107,6 +107,10 @@ pub const Camera = struct {
     zfocus: Vec2 = .{ .x = 0, .y = 0 }, // world point kept under the cursor while zooming
     zfx: f32 = 0, // cursor px the zoom pivots about
     zfy: f32 = 0,
+    /// The target that the pivot above belongs to, or NaN with no pivot. An ease to
+    /// any other target, such as a limit that pulls the zoom back, goes about the
+    /// middle of the view.
+    pivot_target: f64 = std.math.nan(f64),
     vel_x: f64 = 0, // fling velocity, logical px/sec (decays each tick)
     vel_y: f64 = 0,
 
@@ -232,6 +236,7 @@ pub const Camera = struct {
     /// next scroll eases from the actual zoom, not a stale target.
     pub fn setTarget(self: *Camera) void {
         self.target_zoom = self.zoom;
+        self.pivot_target = std.math.nan(f64);
         self.vel_x = 0;
         self.vel_y = 0;
     }
@@ -243,6 +248,7 @@ pub const Camera = struct {
         self.zfocus = self.screenToWorld(px, py);
         self.zfx = px;
         self.zfy = py;
+        self.pivot_target = self.target_zoom;
     }
 
     /// Begin a fling with the given logical-px/sec velocity (0,0 stops one).
@@ -269,6 +275,12 @@ pub const Camera = struct {
     pub fn tick(self: *Camera, dt_raw: f64) void {
         const dt = @min(dt_raw, 0.033);
         if (@abs(self.target_zoom - self.zoom) > 1e-4) {
+            if (self.pivot_target != self.target_zoom) {
+                self.zfocus = self.center;
+                self.zfx = self.vw * 0.5;
+                self.zfy = self.vh * 0.5;
+                self.pivot_target = self.target_zoom;
+            }
             const k = 1.0 - @exp(-dt / ZOOM_TAU);
             self.zoom += (self.target_zoom - self.zoom) * k;
             if (@abs(self.target_zoom - self.zoom) < 1e-4) self.zoom = self.target_zoom;
@@ -277,6 +289,8 @@ pub const Camera = struct {
             self.center.x = wrapX(self.center.x + wrapDx(self.zfocus.x, after.x));
             self.center.y += self.zfocus.y - after.y;
             self.clampY();
+            // The pivot ends with its ease: the view can move before the next one.
+            if (self.zoom == self.target_zoom) self.pivot_target = std.math.nan(f64);
         }
         if (@abs(self.vel_x) > FLING_MIN or @abs(self.vel_y) > FLING_MIN) {
             self.panPx(@floatCast(self.vel_x * dt), @floatCast(self.vel_y * dt));
@@ -358,6 +372,45 @@ test "zoomAbout keeps the point under the cursor fixed" {
 
 // Follow mode's anchor math: the fix must land on the horizontal centre, three
 // quarters down the view, at any zoom and any view rotation.
+test "a limit that pulls the zoom back keeps the middle of the view" {
+    const annapolis = lonLatToWorld(-76.4625, 38.9625);
+    const rest = struct {
+        fn rest(cam: *Camera) void {
+            for (0..200) |_| cam.tick(0.016);
+        }
+    }.rest;
+    // At a start: nobody has zoomed yet.
+    var cam: Camera = .{ .origin = annapolis, .center = annapolis, .zoom = 14.49, .vw = 800, .vh = 600, .rotation = 0.6 };
+    cam.setTarget();
+    cam.target_zoom = 14;
+    rest(&cam);
+    try std.testing.expectEqual(@as(f64, 14), cam.zoom);
+    try std.testing.expectApproxEqAbs(annapolis.x, cam.center.x, 1e-9);
+    try std.testing.expectApproxEqAbs(annapolis.y, cam.center.y, 1e-9);
+
+    // After a zoom at the corner of the window, and then a pan far away.
+    cam.zoomToward(1, 0, 0);
+    rest(&cam);
+    cam.panPx(-5000, 3000);
+    const far = cam.center;
+    cam.target_zoom = 14;
+    rest(&cam);
+    try std.testing.expectApproxEqAbs(far.x, cam.center.x, 1e-9);
+    try std.testing.expectApproxEqAbs(far.y, cam.center.y, 1e-9);
+
+    // The app goes to another place in the middle of a zoom, and the limit there is
+    // the zoom that the person asked for.
+    cam.zoomToward(1, 0, 0);
+    cam.tick(0.016);
+    cam.center = annapolis;
+    cam.zoom = 16;
+    cam.setTarget();
+    cam.target_zoom = 15;
+    rest(&cam);
+    try std.testing.expectApproxEqAbs(annapolis.x, cam.center.x, 1e-9);
+    try std.testing.expectApproxEqAbs(annapolis.y, cam.center.y, 1e-9);
+}
+
 test "placeAt puts a fix on the follow anchor" {
     const std_testing = std.testing;
     const origin = lonLatToWorld(-76.4767, 38.9763);
