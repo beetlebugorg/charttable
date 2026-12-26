@@ -241,18 +241,19 @@ pub fn readWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) ReadEr
     } else |e| if (e != error.EndOfStream) return error.Malformed;
     if (dec.container_metadata.zlib.adler != adler32(raw)) return error.Malformed;
 
-    // Unfilter (RFC 2083 §6): bpp is whole bytes at 8-bit depth, prior row
-    // is the already-reconstructed one.
-    const pix = try arena.alloc(u8, height * stride);
+    // Unfilter (RFC 2083 §6) in place: each row loses its filter byte and moves
+    // to the end of the row before, so the pixels are in memory one time.
+    const bpp: u32 = @max(1, channels * depth / 8); // below 8 bits the unit is one byte
     var y: usize = 0;
     while (y < height) : (y += 1) {
-        const src = raw[y * (1 + stride) + 1 ..][0..stride];
-        const dst = pix[y * stride ..][0..stride];
-        const prev: ?[]const u8 = if (y == 0) null else pix[(y - 1) * stride ..][0..stride];
-        // Filtering works on BYTES: below 8 bits the unit is one byte.
-        const bpp: u32 = @max(1, channels * depth / 8);
-        try unfilterRow(raw[y * (1 + stride)], src, dst, prev, bpp);
+        const from = raw[y * (1 + stride) ..][0 .. 1 + stride];
+        const filter = from[0];
+        const row = raw[y * stride ..][0..stride];
+        @memmove(row, from[1..]);
+        try unfilterRow(filter, row, if (y == 0) null else raw[(y - 1) * stride ..][0..stride], bpp);
     }
+    const pix = raw[0 .. @as(usize, height) * stride];
+    if (channels == 4) return .{ .w = width, .h = height, .rgba = pix };
 
     // Expand to RGBA.
     const rgba = try arena.alloc(u8, @as(usize, width) * height * 4);
@@ -296,31 +297,30 @@ pub fn readWithin(arena: std.mem.Allocator, bytes: []const u8, side: u32) ReadEr
         3 => for (0..n) |i| {
             rgba[i * 4 ..][0..4].* = .{ pix[i * 3], pix[i * 3 + 1], pix[i * 3 + 2], 255 };
         },
-        4 => @memcpy(rgba, pix),
         else => unreachable,
     }
     return .{ .w = width, .h = height, .rgba = rgba };
 }
 
-fn unfilterRow(filter: u8, src: []const u8, dst: []u8, prev: ?[]const u8, bpp: u32) error{Malformed}!void {
+fn unfilterRow(filter: u8, row: []u8, prev: ?[]const u8, bpp: u32) error{Malformed}!void {
     switch (filter) {
-        0 => @memcpy(dst, src),
-        1 => for (src, 0..) |v, i| { // Sub: left neighbour
-            dst[i] = v +% (if (i >= bpp) dst[i - bpp] else 0);
+        0 => {},
+        1 => for (row, 0..) |*v, i| { // Sub: left neighbour
+            v.* +%= (if (i >= bpp) row[i - bpp] else 0);
         },
-        2 => for (src, 0..) |v, i| { // Up
-            dst[i] = v +% (if (prev) |p| p[i] else 0);
+        2 => for (row, 0..) |*v, i| { // Up
+            v.* +%= (if (prev) |p| p[i] else 0);
         },
-        3 => for (src, 0..) |v, i| { // Average
-            const a: u32 = if (i >= bpp) dst[i - bpp] else 0;
+        3 => for (row, 0..) |*v, i| { // Average
+            const a: u32 = if (i >= bpp) row[i - bpp] else 0;
             const b: u32 = if (prev) |p| p[i] else 0;
-            dst[i] = v +% @as(u8, @intCast((a + b) / 2));
+            v.* +%= @as(u8, @intCast((a + b) / 2));
         },
-        4 => for (src, 0..) |v, i| { // Paeth
-            const a: u8 = if (i >= bpp) dst[i - bpp] else 0;
+        4 => for (row, 0..) |*v, i| { // Paeth
+            const a: u8 = if (i >= bpp) row[i - bpp] else 0;
             const b: u8 = if (prev) |p| p[i] else 0;
             const c: u8 = if (prev != null and i >= bpp) prev.?[i - bpp] else 0;
-            dst[i] = v +% paeth(a, b, c);
+            v.* +%= paeth(a, b, c);
         },
         else => return error.Malformed,
     }
@@ -343,6 +343,20 @@ const testing = std.testing;
 // Deterministic test pixels with structure a filter acts on.
 fn fillPattern(px: []u8) void {
     for (px, 0..) |*v, i| v.* = @truncate(i * 7 + (i >> 3) * 13 + 5);
+}
+
+test "a picture with four channels is in memory one time" {
+    var file = std.heap.ArenaAllocator.init(testing.allocator);
+    defer file.deinit();
+    const w = 512;
+    const h = 256;
+    const px = try file.allocator().alloc(u8, w * h * 4);
+    @memset(px, 0x7F);
+    const bytes = try encode(file.allocator(), px, w, h);
+    // Room for the bytes of the file, which `encode` does not make smaller, and
+    // for the pixels, and none for a second copy of them.
+    var room: std.heap.FixedBufferAllocator = .init(try file.allocator().alloc(u8, px.len * 3));
+    try testing.expectEqualSlices(u8, px, (try read(room.allocator(), bytes)).rgba);
 }
 
 test "round-trip: encode then read gives back the same RGBA" {
