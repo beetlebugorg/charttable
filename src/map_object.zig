@@ -1511,6 +1511,19 @@ pub const Map = struct {
         return true;
     }
 
+    /// The nearest level, before the size of a tile and the limits of a source.
+    fn levelAt(zoom: f64) u8 {
+        return @intFromFloat(std.math.clamp(@round(zoom), 0, coord.MAX_ZOOM));
+    }
+
+    /// The level of the tiles of 512 px that the scene of the view draws. A
+    /// host that asks its own data about a point asks at this level, so that
+    /// its answer is about what is on the screen. While the camera moves, it
+    /// is the level of the next scene.
+    pub fn tileLevel(self: *const Map) u8 {
+        return levelAt(self.buildZoom());
+    }
+
     /// The tiles covering the view at an arbitrary zoom. The build uses the
     /// build zoom; the prefetch uses where the camera is heading, which is not
     /// the same thing on the way in.
@@ -1526,7 +1539,7 @@ pub const Map = struct {
             // A 256-px source is sampled a level deeper so its pixels land
             // at the same density as a 512-px one (see Source.tile_size).
             const tz: u8 = @intCast(std.math.clamp(
-                @as(i64, @intFromFloat(@round(zoom))) + src.zoomOffset(),
+                @as(i64, levelAt(zoom)) + src.zoomOffset(),
                 @as(i64, src.minzoom),
                 @as(i64, src.maxzoom),
             ));
@@ -3781,6 +3794,26 @@ test "Map: a shallow source does not cap the build zoom" {
     for (m.resident.items) |k| levels[@as(caches.Key, @bitCast(k)).tileId().z] = true;
     try testing.expect(levels[13]); // the deep source, at the build zoom
     try testing.expect(levels[8]); // the overlay, overzoomed from its own max
+}
+
+test "Map: tileLevel is the level of the tiles on the screen" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = StubSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source(22));
+    m.setViewport(512, 512);
+    // A quarter of a level comes first, and then the nearest whole one.
+    for ([_]f64{ 13, 13.37, 13.38, 13.5, 13.99, 14 }, [_]u8{ 13, 13, 14, 14, 14, 14 }) |zoom, want| {
+        m.setView(-76.4767, 38.9763, zoom);
+        try settle(&m);
+        try testing.expectEqual(want, m.tileLevel());
+        try testing.expect(m.resident.items.len > 0);
+        for (m.resident.items) |k| try testing.expectEqual(want, @as(caches.Key, @bitCast(k)).tileId().z);
+    }
 }
 
 // The switch-away half of a chart-link session: bindings outlive a style
