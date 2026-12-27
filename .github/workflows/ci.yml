@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The lander starts it after each land (land.yml): a push of the token of
+  # a job starts no workflow.
+  workflow_dispatch:
 
 # charttable builds with Zig 0.17 into libcharttable.a, libcharttable.so and the
 # C header. Every consumer takes one of those three, so CI builds all of them.
