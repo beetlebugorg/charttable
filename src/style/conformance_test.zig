@@ -797,22 +797,25 @@ test "spec expression conformance suite" {
         }
     }
 
-    std.debug.print(
-        "\nspec conformance: {d}/{d} pass ({d} skipped, {d} lenient-compile, " ++
+    // The score and the detailed list go to a file, which diffs. stderr gets the
+    // score only when the test fails: the build marks a test that writes there
+    // with "failed command:", and the lander counts that as red.
+    const summary = try std.fmt.allocPrint(
+        arena,
+        "spec conformance: {d}/{d} pass ({d} skipped, {d} lenient-compile, " ++
             "{d} parse-fail, {d} output-fail, {d} constancy-flag mismatches, " ++
             "{d} type-inference mismatches, {d} compiled ok, " ++
-            "{d} compiled mismatches)\n" ++
-            "full failure list: {s}\n",
-        .{ score.pass, score.total, score.skipped, score.lenient_compile, score.fail_parse, score.fail_output, score.flag_mismatch, score.type_mismatch, score.compiled_ok, score.compiled_mismatch, ct_build.report_path },
+            "{d} compiled mismatches)\n",
+        .{ score.pass, score.total, score.skipped, score.lenient_compile, score.fail_parse, score.fail_output, score.flag_mismatch, score.type_mismatch, score.compiled_ok, score.compiled_mismatch },
     );
-    // The detailed list goes to a file: hundreds of stderr lines from inside
-    // a test upset the build runner's status stream, and a file diffs.
     var report: std.ArrayList(u8) = .empty;
+    try report.appendSlice(arena, summary);
     for (failures.items) |f| {
         try report.appendSlice(arena, f);
         try report.append(arena, '\n');
     }
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ct_build.report_path, .data = report.items }) catch {};
+    errdefer std.debug.print("\n{s}full failure list: {s}\n", .{ summary, ct_build.report_path });
 
     try std.testing.expect(score.pass >= PASS_FLOOR);
     // The compiled tier's whole correctness standard. It is allowed to
