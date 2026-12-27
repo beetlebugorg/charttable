@@ -148,10 +148,13 @@ jobs:
           command -v tclsh > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq tcl > /dev/null; }
           tclsh scripts/release-publish.tcl "${GITHUB_REF_NAME#v}" "$(git rev-parse HEAD)" --repo "$GITHUB_REPOSITORY"
 
+  # The token of the tap is a secret of the environment `homebrew`, which
+  # admits only the tags v*: a workflow of a branch cannot read it.
   homebrew:
     needs: publish
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
+    environment: homebrew
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
