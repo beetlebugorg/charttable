@@ -705,7 +705,7 @@ proc land::unsignedWords {list} {
 }
 
 # The merges of base..commit whose text does not list the commits that
-# they merge (charttable#41), as {SHA charttable#41BER}, charttable#41BER the commits that it does
+# they merge (charttable#41), as {SHA NUMBER}, NUMBER the commits that it does
 # not name. The list has a line `- SHA TITLE (AUTHOR)` for each commit of
 # the merged side that is no merge, the oldest first, as
 #   git log --reverse --no-merges --format="- %h %s (%an)" FIRST..SECOND
