@@ -7,7 +7,7 @@ The tests are in the files of `src/`. This folder has the data that they read.
 | `spec/expression/` | The expression fixtures of the MapLibre style spec: one folder with a `test.json` for each case. |
 | `spec/VENDORED-COMMIT` | The commit of the style spec that the fixtures come from. |
 | `spec/LICENSE.txt` | The license of the fixtures. |
-| `spec/conformance-failures.txt` | The fixtures that fail. Each run writes it, and git ignores it. |
+| `spec/conformance-failures.txt` | The score, and the fixtures that fail. Each run writes it, and git ignores it. |
 | `assets/` | Two styles that tile57 made. The tests with a real chart use them. |
 
 ## Run
