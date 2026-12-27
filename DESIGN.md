@@ -64,7 +64,7 @@ The order of the drawing is the order of the layers, then the sort key of the la
 - A build runs on its own thread. Without a thread, it runs on the thread of the caller.
 - With a scene on the screen, a new build waits until each of its tiles has an answer. After 45 updates it starts when half of them have one. An empty tile and a failed tile are answers.
 - A new level of a raster source fades in during 15 updates.
-- A vector source can have up to 16 variants of each tile (`Source.variant`, only in the Zig API). The host gives the number of the variant for a latitude and an exact zoom. The number is a part of the key of a tile. When it changes, a build runs at once, also during a gesture. Until that build is there, the tiles of the old variant stay. When a tile has no answer after the wait, the old one stays at its place.
+- A vector source can have up to 16 variants of each tile (`Source.variant`, only in the Zig API). The host gives the number of the variant for a latitude and an exact zoom. The number is a part of the key of a tile. When it changes and stays the same for 15 updates, a build runs, also during a gesture. Fingers that tremble at a border then change nothing. Until that build is there, the tiles of the old variant stay. When a tile has no answer after the wait, the old one stays at its place.
 
 The Zig API can also copy a finished scene into GPU buffers on the build thread (`Map.setStagingGpu`). The C API does not use it, so its copy runs in `charttable_render`.
 
