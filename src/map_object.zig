@@ -99,6 +99,9 @@ pub const SUPPLY_WAIT: u32 = 45;
 /// with tiles missing shows the background where a chart is.
 pub const COVERED_WAIT: u32 = 300;
 
+/// The variant of the tiles of each source (caches.Source.variant).
+const Variants = [caches.max_sources]u4;
+
 pub const Options = struct {
     cache: caches.Options = .{},
     overscan: f64 = OVERSCAN,
@@ -330,6 +333,13 @@ pub const Map = struct {
     /// the build in flight.
     scene_holes: bool = true,
     build_holes: bool = true,
+    /// The variant of each source (caches.Source.variant) in `wanted`, in the build in
+    /// flight, and in the scene on the screen.
+    wanted_variants: Variants = @splat(0),
+    build_variants: Variants = @splat(0),
+    cov_variants: Variants = @splat(0),
+    /// How many tiles of `wanted` have the one of another variant in their place.
+    stand_ins: usize = 0,
     /// The picture on the screen still has tiles of a source that went. The
     /// next scene must not wait for new tiles then: a slow or dead network
     /// would leave the old chart up under the name of the new one.
@@ -764,8 +774,12 @@ pub const Map = struct {
         // coverage (or something forced a rebuild). Inside coverage the set
         // is frozen, which is what makes a pan cost nothing.
         t = clock.ticksUs();
-        const coverage_broke = self.dirty or self.needsRebuild();
+        // A view that comes back to the variant on the screen, before the other one was
+        // there, wants the old set again. Else the other one would show for a moment.
+        const variants = self.variantsAt(self.leadZoom());
+        const coverage_broke = self.dirty or self.needsRebuild() or !std.meta.eql(variants, self.wanted_variants);
         if (coverage_broke) {
+            self.wanted_variants = variants;
             self.wanted.clearRetainingCapacity();
             try self.visibleTiles(&self.wanted);
             // Reset the deadline only when the set actually changed. A
@@ -817,9 +831,10 @@ pub const Map = struct {
         // build zoom instead meant a zoom IN requested each level only on
         // arriving at it, and every level waited on its own supply.
         const heading = self.headingZoom();
-        if (!coverage_broke and (self.buildZoom() != self.cov_zoom or heading != self.buildZoom())) {
+        const then = self.variantsAt(if (self.cam.animating()) self.cam.target_zoom else self.cam.zoom);
+        if (!coverage_broke and (self.buildZoom() != self.cov_zoom or heading != self.buildZoom() or !std.meta.eql(then, variants))) {
             self.ahead.clearRetainingCapacity();
-            try self.visibleTilesAt(heading, &self.ahead);
+            try self.visibleTilesAt(heading, then, &self.ahead);
             for (self.ahead.items) |k| _ = self.cache.want(@bitCast(k));
         } else self.ahead.clearRetainingCapacity();
 
@@ -830,8 +845,14 @@ pub const Map = struct {
         // the build; only a tile LANDING changes this list.
         var have: std.ArrayListUnmanaged(u64) = .empty;
         defer have.deinit(self.gpa);
+        self.stand_ins = 0;
         for (self.wanted.items) |k| {
-            if (self.cache.isResident(@bitCast(k))) try have.append(self.gpa, k);
+            if (self.cache.isResident(@bitCast(k))) {
+                try have.append(self.gpa, k);
+            } else if (self.standIn(k)) |old| {
+                try have.append(self.gpa, old);
+                self.stand_ins += 1;
+            }
         }
         tick.want_us = clock.ticksUs() - t;
 
@@ -894,6 +915,31 @@ pub const Map = struct {
         tick.rebuilt = !self.building; // an inline fallback build is already done
         if (tr) self.traceLine(if (coverage_broke) "start-build(broke)" else "start-build", @intCast(have.items.len));
         return tick;
+    }
+
+    /// The tile of another variant that the scene has at the place of `k`, while `k` has
+    /// no answer. A build that cannot wait longer keeps it, so the place is not empty.
+    /// The question also holds the tile against eviction.
+    fn standIn(self: *Map, k: u64) ?u64 {
+        const key: caches.Key = @bitCast(k);
+        if (self.cache.state(key)) |st| if (st != .loading) return null;
+        for (self.resident.items) |r| {
+            var old: caches.Key = @bitCast(r);
+            if (old.variant == key.variant) continue;
+            old.variant = key.variant;
+            if (old.pack() == k and self.cache.isResident(@bitCast(r))) return r;
+        }
+        return null;
+    }
+
+    /// The variant of each source for a view of the camera at `zoom`.
+    fn variantsAt(self: *const Map, zoom: f64) Variants {
+        var out: Variants = @splat(0);
+        const lat = coord.worldToLonLat(.{ self.cam.center.x, self.cam.center.y })[1];
+        for (self.cache.sources.items, 0..) |src, si| {
+            if (self.cache.hasSource(si)) out[si] = src.variantAt(lat, zoom);
+        }
+        return out;
     }
 
     /// Tiles THIS view is waiting on. The cache may still be finishing tiles
@@ -1000,6 +1046,10 @@ pub const Map = struct {
         // handled above, before this.
         const drift = @abs(self.buildZoom() - self.cov_zoom);
 
+        // Another variant shows other things, and not the same ones less sharp. So it
+        // does not wait for the end of a gesture.
+        if (!std.meta.eql(self.variantsAt(self.leadZoom()), self.cov_variants)) return true;
+
         // Leaving the coverage box shows blank edges, so it normally forces
         // a rebuild at once -- but WHY the view left it decides whether that
         // is affordable.
@@ -1085,9 +1135,13 @@ pub const Map = struct {
         // camera is still wide leaves the margins empty. So the build tracks
         // the camera in, one quantum at a time, and the picture sharpens as it
         // goes rather than arriving all at once at the end.
+        return self.quantizedZoom(self.leadZoom());
+    }
+
+    /// The zoom that the build zoom and the variants of the next scene are for.
+    fn leadZoom(self: *const Map) f64 {
         const target = self.cam.target_zoom;
-        const lead = if (self.cam.animating() and target < self.cam.zoom) target else self.cam.zoom;
-        return self.quantizedZoom(lead);
+        return if (self.cam.animating() and target < self.cam.zoom) target else self.cam.zoom;
     }
 
     /// The zoom the PREFETCH aims at: the eased target in both directions.
@@ -1492,7 +1546,7 @@ pub const Map = struct {
     /// integer zoom nearest the build target and inside that source's band.
     /// Keys come out sorted so `sameResident` is an ordered compare.
     fn visibleTiles(self: *Map, out: *std.ArrayListUnmanaged(u64)) !void {
-        return self.visibleTilesAt(self.buildZoom(), out);
+        return self.visibleTilesAt(self.buildZoom(), self.wanted_variants, out);
     }
 
     /// Whether the STYLE references the source bound at cache index `si`.
@@ -1527,7 +1581,7 @@ pub const Map = struct {
     /// The tiles covering the view at an arbitrary zoom. The build uses the
     /// build zoom; the prefetch uses where the camera is heading, which is not
     /// the same thing on the way in.
-    fn visibleTilesAt(self: *Map, zoom: f64, out: *std.ArrayListUnmanaged(u64)) !void {
+    fn visibleTilesAt(self: *Map, zoom: f64, variants: Variants, out: *std.ArrayListUnmanaged(u64)) !void {
         const he = self.extentsAt(zoom);
         const hw = he.x;
         const hh = he.y;
@@ -1541,7 +1595,7 @@ pub const Map = struct {
             const tz: u8 = @intCast(std.math.clamp(
                 @as(i64, levelAt(zoom)) + src.zoomOffset(),
                 @as(i64, src.minzoom),
-                @as(i64, src.maxzoom),
+                @as(i64, @min(src.maxzoom, caches.Key.max_zoom)),
             ));
             const n: i64 = @as(i64, 1) << @intCast(tz);
             const nf: f64 = @floatFromInt(n);
@@ -1579,6 +1633,7 @@ pub const Map = struct {
                         .z = tz,
                         .x = @intCast(wx),
                         .y = @intCast(ty),
+                        .variant = variants[si],
                     }).pack());
                 }
             }
@@ -1594,7 +1649,8 @@ pub const Map = struct {
         try self.build_have.appendSlice(self.gpa, have);
         try self.chooseFades(have);
         self.supply_wait = 0;
-        self.build_holes = self.pendingWanted() > 0;
+        self.build_holes = self.pendingWanted() > self.stand_ins;
+        self.build_variants = self.wanted_variants;
         self.build_style = style;
         self.build_in = self.buildInputs();
         self.staged = .{};
@@ -1714,8 +1770,9 @@ pub const Map = struct {
             } else continue;
             const src = self.cache.sources.items[b.index];
             if (src.kind != .vector) continue;
-            const z = queries.tileZoom(zoom, src.zoomOffset(), src.minzoom, src.maxzoom);
-            const id = coord.fromWorld(w, z);
+            const z = queries.tileZoom(zoom, src.zoomOffset(), src.minzoom, @min(src.maxzoom, caches.Key.max_zoom));
+            var id = coord.fromWorld(w, z);
+            id.variant = src.variantAt(lat, zoom);
             const tile = self.cache.get(caches.Key.of(b.index, id)) orelse blk: {
                 const got = src.fetch(src.ptr, a, id);
                 if (got != .bytes) continue;
@@ -2060,6 +2117,7 @@ pub const Map = struct {
         }
         self.cov_origin = origin;
         self.cov_zoom = zoom;
+        self.cov_variants = self.build_variants;
         self.cov_hw = he.x;
         self.cov_hh = he.y;
         self.has_coverage = true;
@@ -3234,6 +3292,154 @@ test "Map: a new style does not wait long for a stalled tile" {
     }
     try testing.expect(m.pendingWanted() > 0);
     try testing.expect(updates < SUPPLY_WAIT * 3);
+}
+
+/// Variant 1 from zoom 13.1 on, and 0 before. It can hold back the tiles of one variant,
+/// or a single tile of it, as a slow host does.
+const VariantSource = struct {
+    bytes: []const u8,
+    hold: std.atomic.Value(u8) = .init(255),
+    one: std.atomic.Value(u64) = .init(0),
+    asked: [2]std.atomic.Value(u32) = .{ .init(0), .init(0) },
+
+    const border = 13.1;
+
+    fn variant(_: ?*anyopaque, _: f64, zoom: f64) u4 {
+        return @intFromBool(zoom >= border);
+    }
+
+    fn fetch(ptr: ?*anyopaque, gpa: Allocator, id: coord.TileId) caches.Fetch {
+        const self: *VariantSource = @ptrCast(@alignCast(ptr.?));
+        _ = self.asked[id.variant].fetchAdd(1, .monotonic);
+        if (self.hold.load(.acquire) == id.variant) {
+            const key = id.hilbertId() + 1;
+            const one = self.one.load(.acquire);
+            if (one == 0 or one == key) return .not_ready;
+        }
+        return .{ .bytes = gpa.dupe(u8, self.bytes) catch return .failed };
+    }
+
+    fn source(self: *VariantSource) caches.Source {
+        return .{ .ptr = self, .fetch = fetch, .encoding = .mvt, .maxzoom = 16, .variant = variant };
+    }
+
+    /// One update. The view has a tile in each place, and the result tells which variants.
+    fn step(m: *Map) ![2]usize {
+        _ = try m.update();
+        @import("util/lock.zig").sleepMs(1);
+        try testing.expect(!m.scene_holes);
+        try testing.expect(m.coverageHolds() or m.building or m.pendingWanted() > 0);
+        var n: [2]usize = .{ 0, 0 };
+        for (m.resident.items) |k| n[@as(caches.Key, @bitCast(k)).variant] += 1;
+        const he = m.cam.halfExtents();
+        for ([_]f64{ -0.99, 0, 0.99 }) |dx| for ([_]f64{ -0.99, 0, 0.99 }) |dy| {
+            const at = [2]f64{ m.cam.center.x + dx * he.x, m.cam.center.y + dy * he.y };
+            for (m.resident.items) |k| {
+                const rect = @as(caches.Key, @bitCast(k)).tileId().worldRect();
+                if (at[0] >= rect.x0 and at[0] < rect.x1 and at[1] >= rect.y0 and at[1] < rect.y1) break;
+            } else return error.EmptyPlace;
+        };
+        return n;
+    }
+};
+
+/// The map stays where it is, as its threads have its address.
+fn openVariants(m: *Map, stub: *VariantSource) !void {
+    try m.setStyleJson(test_style);
+    _ = try m.bindSource("chart", stub.source());
+    m.setViewport(700, 500);
+    m.setView(-76.4767, 38.9763, 13);
+    try settle(m);
+}
+
+test "Map: a slow zoom over the border of two variants changes the picture one time each way" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = VariantSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try openVariants(&m, &stub);
+
+    var changes: usize = 0;
+    var last: usize = 0;
+    // Over the border and back, 0.002 of a zoom in each frame.
+    for (0..200) |i| {
+        const zoom = 13 + 0.002 * @as(f64, @floatFromInt(if (i < 100) i else 200 - i));
+        m.setView(-76.4767, 38.9763, zoom);
+        m.updates_since_input = 0; // a gesture all the time
+        const n = try VariantSource.step(&m);
+        try testing.expect(n[0] == 0 or n[1] == 0); // never a mix
+        const now: usize = @intFromBool(n[1] > 0);
+        changes += @intFromBool(now != last);
+        last = now;
+    }
+    try settle(&m);
+    try testing.expectEqual(2, changes);
+    try testing.expectEqual(0, last);
+}
+
+test "Map: the tiles of a variant stay until those of the next one are there" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = VariantSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try openVariants(&m, &stub);
+
+    // The host has nothing of variant 1 yet. The view goes over the border and comes back
+    // before it has: then nothing changes, also when the tiles come late.
+    stub.hold.store(1, .release);
+    const gen = m.scene_generation;
+    m.setView(-76.4767, 38.9763, 13.12);
+    try testing.expect(!m.idle()); // before the update too
+    for (0..20) |_| try testing.expectEqual(0, (try VariantSource.step(&m))[1]);
+    try testing.expectEqual(gen, m.scene_generation);
+    try testing.expect(!m.idle());
+    m.setView(-76.4767, 38.9763, 13);
+    for (0..5) |_| try testing.expectEqual(0, (try VariantSource.step(&m))[1]);
+    stub.hold.store(255, .release);
+    for (0..40) |_| try testing.expectEqual(0, (try VariantSource.step(&m))[1]);
+    try testing.expect(m.idle());
+
+    // One tile never comes. After the wait the others are of variant 1, and the old tile
+    // stays at that place.
+    const held: caches.Key = @bitCast(m.wanted.items[m.wanted.items.len / 2]);
+    stub.one.store(held.tileId().hilbertId() + 1, .release);
+    stub.hold.store(1, .release);
+    m.cache.clear();
+    m.dirty = true;
+    try settle(&m);
+    m.setView(-76.4767, 38.9763, 13.12);
+    var n: [2]usize = .{ 0, 0 };
+    for (0..COVERED_WAIT * 3) |_| {
+        n = try VariantSource.step(&m);
+        if (n[1] > 0) break;
+    }
+    try testing.expectEqual(1, n[0]);
+    try testing.expectEqual(m.wanted.items.len - 1, n[1]);
+    try testing.expect(m.pendingWanted() == 1 and !m.idle());
+
+    stub.hold.store(255, .release);
+    try settle(&m);
+    try testing.expectEqual([2]usize{ 0, m.wanted.items.len }, try VariantSource.step(&m));
+}
+
+test "Map: an eased zoom asks for the tiles of the next variant before it is there" {
+    const a = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var stub = VariantSource{ .bytes = try stubTileBytes(arena.allocator()) };
+    var m = Map.init(a, .{ .cache = .{ .workers = 2 } });
+    defer m.deinit();
+    try openVariants(&m, &stub);
+    try testing.expectEqual(0, stub.asked[1].load(.acquire));
+    m.camera().target_zoom = 13.12; // not reached yet
+    for (0..20) |_| _ = try VariantSource.step(&m);
+    try testing.expect(m.camera().zoom < VariantSource.border);
+    try testing.expect(stub.asked[1].load(.acquire) > 0);
+    for (m.resident.items) |k| try testing.expectEqual(0, @as(caches.Key, @bitCast(k)).variant);
 }
 
 test "Map: a raster level swap cross-fades instead of snapping" {

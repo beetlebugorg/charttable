@@ -92,6 +92,18 @@ pub const Source = struct {
     /// the entire viewport -- for a small raster sheet, hundreds of asks
     /// that can only ever answer "no tile there".
     bounds: ?[4]f64 = null,
+    /// For a vector source whose tiles depend on more than their square: which of up to
+    /// 16 pictures a view shows, by the latitude of its middle and its exact zoom (of
+    /// 512 px tiles). The map asks for each tile with this number (`TileId.variant`).
+    /// When the number changes, the tiles of the old one stay on the screen until those
+    /// of the new one are there. The call comes on the thread of the map, some times in
+    /// each update, so it must be cheap.
+    variant: ?*const fn (ptr: ?*anyopaque, lat: f64, zoom: f64) u4 = null,
+
+    pub fn variantAt(self: Source, lat: f64, zoom: f64) u4 {
+        const f = self.variant orelse return 0;
+        return if (self.kind == .vector) f(self.ptr, lat, zoom) else 0;
+    }
 
     /// How many zoom levels deeper than the build zoom this source is
     /// sampled: 1 for a 256-px source, 0 for 512.
@@ -433,10 +445,14 @@ const max_key_zoom: u8 = @bitSizeOf(@FieldType(Key, "x"));
 /// One cached tile, addressed by source index and tile id. 64 bits so the
 /// slot table keys on a scalar.
 pub const Key = packed struct(u64) {
-    x: u28,
-    y: u28,
+    x: u26,
+    y: u26,
+    variant: u4,
     z: u5,
     source: u3,
+
+    /// The deepest level whose x and y fit.
+    pub const max_zoom = 26;
 
     pub fn of(source: usize, id: coord.TileId) Key {
         return .{
@@ -444,11 +460,12 @@ pub const Key = packed struct(u64) {
             .z = @intCast(id.z),
             .x = @intCast(id.x),
             .y = @intCast(id.y),
+            .variant = id.variant,
         };
     }
 
     pub fn tileId(self: Key) coord.TileId {
-        return .{ .z = self.z, .x = self.x, .y = self.y };
+        return .{ .z = self.z, .x = self.x, .y = self.y, .variant = self.variant };
     }
 
     pub fn pack(self: Key) u64 {
@@ -1428,11 +1445,10 @@ test "cache: a tile that was on its way when its source went does not land" {
 }
 
 test "Key round-trips a tile id through 64 bits" {
-    const id = coord.TileId{ .z = 22, .x = 1234567, .y = 7654321 };
+    const far = (1 << Key.max_zoom) - 1;
+    const id = coord.TileId{ .z = Key.max_zoom, .x = far, .y = far - 1, .variant = 11 };
     const k = Key.of(5, id);
-    try testing.expectEqual(id.z, k.tileId().z);
-    try testing.expectEqual(id.x, k.tileId().x);
-    try testing.expectEqual(id.y, k.tileId().y);
+    try testing.expectEqual(id, k.tileId());
     try testing.expectEqual(@as(u3, 5), k.source);
     try testing.expectEqual(@as(usize, 8), @sizeOf(Key));
 }

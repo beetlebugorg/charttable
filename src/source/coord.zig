@@ -25,6 +25,9 @@ pub const TileId = struct {
     z: u8,
     x: u32,
     y: u32,
+    /// Which of the pictures of this square, for a source that has more than one
+    /// (cache.Source.variant). 0 for each other source.
+    variant: u4 = 0,
 
     /// The world-space square this tile covers: side 2⁻ᶻ, NW corner at
     /// (x,y)·2⁻ᶻ. (x1,y1) is the far edge — the next tile's (x0,y0), so
@@ -41,13 +44,13 @@ pub const TileId = struct {
     /// The tile one zoom up containing this one; null at the root.
     pub fn parent(t: TileId) ?TileId {
         if (t.z == 0) return null;
-        return .{ .z = t.z - 1, .x = t.x >> 1, .y = t.y >> 1 };
+        return .{ .z = t.z - 1, .x = t.x >> 1, .y = t.y >> 1, .variant = t.variant };
     }
 
     /// One of the four children a zoom down; (dx,dy) picks the quadrant
     /// (0,0 = NW … 1,1 = SE).
     pub fn child(t: TileId, dx: u1, dy: u1) TileId {
-        return .{ .z = t.z + 1, .x = (t.x << 1) | dx, .y = (t.y << 1) | dy };
+        return .{ .z = t.z + 1, .x = (t.x << 1) | dx, .y = (t.y << 1) | dy, .variant = t.variant };
     }
 
     /// Whether `o` is `t` itself or lies in t's subtree — the overzoom

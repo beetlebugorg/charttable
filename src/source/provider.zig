@@ -26,6 +26,8 @@ pub const Request = struct {
     z: u8,
     x: u32,
     y: u32,
+    /// Which picture of the tile (`Provider.variant`), and 0 for a source with one.
+    variant: u4 = 0,
 };
 
 pub const Status = enum {
@@ -50,6 +52,10 @@ pub const Provider = struct {
     tile_size: u32 = 512,
     /// Data coverage in world fractions; see caches.Source.bounds.
     bounds: ?[4]f64 = null,
+    /// See caches.Source.variant. `variant_ctx` is what the host wants back. Set both
+    /// before the bind.
+    variant: ?*const fn (ctx: ?*anyopaque, lat: f64, zoom: f64) u4 = null,
+    variant_ctx: ?*anyopaque = null,
 
     mu: Lock = .{},
     next_id: u64 = 1,
@@ -100,12 +106,19 @@ pub const Provider = struct {
             .maxzoom = self.maxzoom,
             .tile_size = self.tile_size,
             .bounds = self.bounds,
+            .variant = if (self.variant != null) variantAt else null,
         };
+    }
+
+    fn variantAt(ptr: ?*anyopaque, lat: f64, zoom: f64) u4 {
+        const self: *Provider = @ptrCast(@alignCast(ptr.?));
+        const f = self.variant orelse return 0;
+        return f(self.variant_ctx, lat, zoom);
     }
 
     fn fetch(ptr: ?*anyopaque, gpa: Allocator, id: coord.TileId) caches.Fetch {
         const self: *Provider = @ptrCast(@alignCast(ptr.?));
-        const key = coord.zxyToTileId(id.z, id.x, id.y);
+        const key = coord.zxyToTileId(id.z, id.x, id.y) | @as(u64, id.variant) << 60;
         self.mu.lock();
         defer self.mu.unlock();
 
@@ -121,6 +134,7 @@ pub const Provider = struct {
                 .z = id.z,
                 .x = id.x,
                 .y = id.y,
+                .variant = id.variant,
             }) catch {};
             return .not_ready;
         }
@@ -269,6 +283,41 @@ test "provider: empty and failed are cacheable, a delay is not" {
     p.drain(&reqs, a);
     p.respond(reqs.items[0].id, "", .failed);
     try testing.expect(src.fetch(src.ptr, arena.allocator(), broken) == .failed);
+}
+
+test "provider: two variants of a tile are two requests" {
+    const a = testing.allocator;
+    var p = Provider.init(a);
+    defer p.deinit();
+    const ctx = struct {
+        fn at(c: ?*anyopaque, lat: f64, zoom: f64) u4 {
+            const border: *const f64 = @ptrCast(@alignCast(c.?));
+            return if (zoom >= border.* and lat < 60) 9 else 2;
+        }
+    };
+    var border: f64 = 12.5;
+    try testing.expectEqual(0, p.source().variantAt(10, 13));
+    p.variant = ctx.at;
+    p.variant_ctx = &border;
+    const src = p.source();
+    try testing.expectEqual(9, src.variantAt(10, 12.5));
+    try testing.expectEqual(2, src.variantAt(10, 12.49));
+    try testing.expectEqual(2, src.variantAt(61, 13));
+
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const ids = [_]coord.TileId{ .{ .z = 3, .x = 4, .y = 2, .variant = 2 }, .{ .z = 3, .x = 4, .y = 2, .variant = 9 } };
+    for (ids) |id| try testing.expect(src.fetch(src.ptr, arena.allocator(), id) == .not_ready);
+    var reqs: std.ArrayListUnmanaged(Request) = .empty;
+    defer reqs.deinit(a);
+    p.drain(&reqs, a);
+    try testing.expectEqual(2, reqs.items.len);
+    for (reqs.items, ids) |q, id| {
+        try testing.expectEqual(id.variant, q.variant);
+        p.respond(q.id, if (q.variant == 9) "fine" else "wide", .ok);
+    }
+    try testing.expectEqualStrings("wide", src.fetch(src.ptr, arena.allocator(), ids[0]).bytes);
+    try testing.expectEqualStrings("fine", src.fetch(src.ptr, arena.allocator(), ids[1]).bytes);
 }
 
 test "provider: a stray or doubled response is ignored, not fatal" {
