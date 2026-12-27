@@ -1604,6 +1604,17 @@ pub const Map = struct {
         return levelAt(self.buildZoom());
     }
 
+    /// The variant (caches.Source.variant) of the tiles of a source on the screen. For
+    /// a moment after the view passes a border it is still the one before. Before the
+    /// first scene it is the one of the view. Null for a name with no source.
+    pub fn tileVariant(self: *const Map, name: []const u8) ?u4 {
+        for (self.bound.items) |b| {
+            if (!std.mem.eql(u8, b.name, name)) continue;
+            return (if (self.has_coverage) self.cov_variants else self.variantsAt(self.leadZoom()))[b.index];
+        }
+        return null;
+    }
+
     /// The tiles covering the view at an arbitrary zoom. The build uses the
     /// build zoom; the prefetch uses where the camera is heading, which is not
     /// the same thing on the way in.
@@ -3474,7 +3485,11 @@ test "Map: the tiles of a variant stay until those of the next one are there" {
     const gen = m.scene_generation;
     m.setView(-76.4767, 38.9763, 13.12);
     try testing.expect(!m.idle()); // before the update too
-    for (0..VARIANT_HOLD + 20) |_| try testing.expectEqual(0, (try VariantSource.step(&m))[1]);
+    for (0..VARIANT_HOLD + 20) |_| {
+        try testing.expectEqual(0, (try VariantSource.step(&m))[1]);
+        try testing.expectEqual(0, m.tileVariant("chart"));
+    }
+    try testing.expectEqual(null, m.tileVariant("other"));
     try testing.expectEqual(gen, m.scene_generation);
     try testing.expect(!m.idle());
     m.setView(-76.4767, 38.9763, 13);
@@ -3504,6 +3519,7 @@ test "Map: the tiles of a variant stay until those of the next one are there" {
     stub.hold.store(255, .release);
     try settle(&m);
     try testing.expectEqual([2]usize{ 0, m.wanted.items.len }, try VariantSource.step(&m));
+    try testing.expectEqual(1, m.tileVariant("chart"));
 }
 
 test "Map: an eased zoom asks for the tiles of the next variant before it is there" {
