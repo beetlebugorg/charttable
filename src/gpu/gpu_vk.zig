@@ -137,6 +137,8 @@ fn logErr(comptime fmt: [*:0]const u8, args: anytype) void {
     logAt(if (c_vk.android) vk.ANDROID_LOG_ERROR else 0, fmt, args);
 }
 fn logInfo(comptime fmt: [*:0]const u8, args: anytype) void {
+    // The lander takes each line of a test on stderr as a fault.
+    if (builtin.is_test) return;
     logAt(if (c_vk.android) vk.ANDROID_LOG_INFO else 0, fmt, args);
 }
 

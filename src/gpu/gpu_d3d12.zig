@@ -76,6 +76,8 @@ fn logErr(comptime fmt: []const u8, args: anytype) void {
     std.debug.print("d3d12: " ++ fmt ++ "\n", args);
 }
 fn logInfo(comptime fmt: []const u8, args: anytype) void {
+    // The lander takes each line of a test on stderr as a fault.
+    if (builtin.is_test) return;
     std.debug.print("d3d12: " ++ fmt ++ "\n", args);
 }
 
