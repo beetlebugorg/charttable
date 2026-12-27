@@ -140,15 +140,16 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      # The packages of the jobs of CI: the Vulkan loader and the codecs for
-      # the tests, and EGL with Mesa for the tests with OpenGL ES. The cross
-      # build compiles its own codecs (-Dcodec-source).
+      # The packages of the jobs of CI: the Vulkan loader, a driver in software
+      # (without one the tests of the backend are skipped), the codecs, and EGL
+      # with Mesa for the tests with OpenGL ES. The cross build compiles its own
+      # codecs (-Dcodec-source).
       - name: Install tclsh and the libraries of the checks
         env:
           PART: ${{ matrix.part }}
         run: |
           case "$PART" in
-            main|test) libs="libvulkan-dev libwebp-dev libpng-dev" ;;
+            main|test) libs="libvulkan-dev mesa-vulkan-drivers libwebp-dev libpng-dev" ;;
             gles) libs="libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libwebp-dev libpng-dev" ;;
             *) libs="" ;;
           esac

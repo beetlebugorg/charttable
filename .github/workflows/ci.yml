@@ -31,10 +31,12 @@ jobs:
       # The test binary is a consumer of the renderer, so it links the Vulkan
       # loader. The codecs come from the system here, which is the default path
       # off Windows and the one an embedder on Linux takes.
-      - name: Install the Vulkan loader and the codecs
+      # The driver draws in software: without one the tests of the Vulkan
+      # backend are skipped, and the run is still green.
+      - name: Install the Vulkan loader, its driver, and the codecs
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan-dev libwebp-dev libpng-dev
+          sudo apt-get install -y libvulkan-dev mesa-vulkan-drivers libwebp-dev libpng-dev
 
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
