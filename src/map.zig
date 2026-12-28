@@ -346,6 +346,8 @@ pub const Assets = struct {
     /// - A name is as high as its ink, and not as its lines.
     /// - `text-allow-overlap` counts for the signs of the layer too.
     /// - `text-padding` is 0 when the style has none, and not 2.
+    /// - Each letter draws with its halo, which can cover the letter before it.
+    ///   With no `text-halo-color` it has the color of the background.
     old_layout: bool = false,
 };
 
@@ -2042,9 +2044,8 @@ fn layoutSymbolFeature(
             // one halo px is 24/(size*8) of the field. Clamped short of the
             // 0.5 that would flood the whole glyph cell.
             const halo_px = asNum(evalProp(arena, props.text_halo_width, ctx, .{ .number = 0 }, errors), 0);
-            if (halo_px > 0 and size > 0) {
-                topts.weight = @floatCast(@min(0.45, halo_px * 3.0 / @as(f64, size)));
-            }
+            const halo_weight: f32 = if (halo_px > 0 and size > 0) @floatCast(@min(0.45, halo_px * 3.0 / @as(f64, size))) else 0;
+            if (assets.old_layout) topts.weight = halo_weight;
             topts.letter_spacing_em = @floatCast(asNum(evalProp(arena, props.text_letter_spacing, ctx, .{ .number = 0 }, errors), 0));
             const places = try textPlaces(arena, props, ctx, errors);
             var tcolor: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
@@ -2113,13 +2114,30 @@ fn layoutSymbolFeature(
                 for (0..added) |i| {
                     const own = if (glyph_runs.items.len == 0) null else run_colors.items[glyph_runs.items[i / 6]];
                     var c = own orelse rgba;
-                    if (alpha != 255) c[3] = @intCast((@as(u32, c[3]) * alpha + 127) / 255);
+                    c[3] = share(c[3], alpha);
                     text_paint_scratch.appendAssumeCapacity(.{ .color = c });
+                }
+                // The halo of the whole name first, so that it covers no letter.
+                var halo = if (sc.sym.halo) |h| h.rgba8() else [4]u8{ 0, 0, 0, 0 };
+                halo[3] = share(halo[3], alpha);
+                if (!assets.old_layout and halo_weight > 0 and halo[3] > 0) {
+                    const colors_before = text_paint_scratch.items.len - added;
+                    try text_scratch.ensureUnusedCapacity(arena, added);
+                    try text_paint_scratch.ensureUnusedCapacity(arena, added);
+                    text_scratch.appendSliceAssumeCapacity(text_scratch.items[scratch_before..]);
+                    text_paint_scratch.appendSliceAssumeCapacity(text_paint_scratch.items[colors_before..]);
+                    for (text_scratch.items[scratch_before..][0..added]) |*q| q.weight = halo_weight;
+                    @memset(text_paint_scratch.items[colors_before..][0..added], .{ .color = halo });
                 }
             }
         }
         if (icon_box) |box| try collider.record(box);
     }
+}
+
+/// `a` times `b`, where 255 is the whole.
+fn share(a: u8, b: u8) u8 {
+    return @intCast((@as(u32, a) * b + 127) / 255);
 }
 
 /// The old form of a text: `{name}` in a plain string is the value of that

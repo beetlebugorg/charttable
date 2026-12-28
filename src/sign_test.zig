@@ -737,3 +737,26 @@ test "the letters of a font file stand on the baseline" {
     const top = @as(f32, @floatFromInt(g.top)) + g.rise;
     try expectApprox(@as(f32, 17), top, 1);
 }
+
+test "the halo of a name covers none of its letters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const name = "\"layout\": {\"text-size\": 24, \"text-field\": \"48\"}, \"paint\": {\"text-color\": \"#ff0000\", \"text-halo-width\": 2";
+
+    // Both halos, then both letters.
+    const d = try draw(a, name ++ ", \"text-halo-color\": \"rgba(0, 0, 255, 0.5)\", \"text-opacity\": 0.5}", &one);
+    try expectEqual(@as(usize, 24), d.letters().len);
+    for (0..4) |i| {
+        try expectEqual(i < 2, d.letters()[i * 6].weight > 0);
+        try expectEqual(if (i < 2) [4]u8{ 0, 0, 255, 64 } else [4]u8{ 255, 0, 0, 128 }, d.letterColor(i));
+        try expectEqual(edges(d.letters(), i % 2), edges(d.letters(), i));
+    }
+    // No color is no halo. The old layout has one, in the color of the ground.
+    const none = try draw(a, name ++ "}", &one);
+    try expectEqual(@as(usize, 12), none.letters().len);
+    try expectEqual(@as(f32, 0), none.letters()[0].weight);
+    const old = try drawWith(a, true, "symbol", name ++ "}", &one);
+    try expectEqual(@as(usize, 12), old.letters().len);
+    try expect(old.letters()[0].weight > 0);
+}
