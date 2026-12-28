@@ -552,6 +552,11 @@ test "text-padding keeps the next name further away" {
     try expectEqual(@as(usize, 24), (try draw(a, name ++ "}", &row)).letters().len);
     try expectEqual(@as(usize, 24), (try draw(a, name ++ ", \"text-padding\": 4}", &row)).letters().len);
     try expectEqual(@as(usize, 12), (try draw(a, name ++ ", \"text-padding\": 6}", &row)).letters().len);
+
+    // 33 px apart: with no value it is 2 px, and in the old layout none.
+    const close = [_]Mark{ .{ .x = 1000, .y = 1000 }, .{ .x = 1264, .y = 1000 } };
+    try expectEqual(@as(usize, 12), (try draw(a, name ++ "}", &close)).letters().len);
+    try expectEqual(@as(usize, 24), (try drawWith(a, true, "symbol", name ++ "}", &close)).letters().len);
 }
 
 test "text-letter-spacing and text-transform change the letters" {

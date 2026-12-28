@@ -951,7 +951,7 @@ pub fn buildSceneWithRasters(
                     if (boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
                 .icon_optional = boolProp(sl, "icon-optional", arena, &ctx, &out.eval_errors),
                 .line_height_em = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-line-height").?, &ctx, .{ .number = 1.2 }, &out.eval_errors), 1.2), 0, 100)),
-                .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .{ .number = if (assets.old_layout) 0 else 2 }, &out.eval_errors), 2), 0, 1000)),
+                .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .null, &out.eval_errors), if (assets.old_layout) 0 else 2), 0, 1000)),
                 .halo = null,
             };
             if (sl.get("text-halo-color") != null) {
