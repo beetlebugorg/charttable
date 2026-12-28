@@ -154,6 +154,11 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-field` | Yes, for a string or a `format` expression. See the notes below. | Yes |
 | `text-size`, `text-color` | Yes | Yes |
 | `text-anchor`, `text-offset`, `text-max-width` | Yes | Yes |
+| `text-variable-anchor` | Yes. The label takes the first anchor where it is free. | No |
+| `text-variable-anchor-offset`, `text-radial-offset` | Yes | Yes |
+| `text-letter-spacing` | Yes | Yes |
+| `text-transform` | Yes, for Latin, Greek, and Cyrillic letters. | Yes |
+| `text-padding` | Yes. While it is not set, a label has no space around it. | No |
 | `text-halo-width` | Yes | Yes |
 | `text-halo-color` | Yes, with one color for the layer. See the notes below. | No |
 | `text-allow-overlap` | Yes. It also lets the icons of the layer overlap. | No |
@@ -163,7 +168,7 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-max-angle` | Yes, on a line. It also applies to the icons of the layer. | No |
 | `text-font` | No effect. A map has one set of glyphs. | |
 | `text-halo-blur`, `text-optional` | No effect | |
-| `text-ignore-placement`, `text-justify`, `text-keep-upright`, `text-letter-spacing`, `text-line-height`, `text-padding`, `text-pitch-alignment`, `text-radial-offset`, `text-rotate`, `text-transform`, `text-variable-anchor`, `text-variable-anchor-offset`, `text-writing-mode` | Skipped | |
+| `text-ignore-placement`, `text-justify`, `text-keep-upright`, `text-line-height`, `text-pitch-alignment`, `text-rotate`, `text-writing-mode` | Skipped | |
 | `text-translate`, `text-translate-anchor` | Skipped | |
 
 These rules of the text differ from the spec, and give no diagnostic:
@@ -171,7 +176,6 @@ These rules of the text differ from the spec, and give no diagnostic:
 - **A number draws no text.** `["get", "depth"]` with a number draws no label. Write `["to-string", ["get", "depth"]]`.
 - **A token stays as it is.** `"{name}"` draws the characters of the token. Write `["get", "name"]`.
 - **A small digit is made from the normal one.** The sheet of glyphs can have no `₈` or `⁸`. Then the normal digit draws, smaller and at that height, and the host gets no missing glyph.
-- **An icon hides the text on top of it.** An icon and a text of the same feature can collide. With the default `text-anchor` and `text-offset`, both are on the same point, and only the icon draws. Move the text with `text-anchor` and `text-offset`, or set `text-allow-overlap`.
 - **A halo color with an expression on a feature** does not get the data of the feature. The layer has one halo color.
 - **The alpha of the halo color has no effect.** With no `text-halo-color`, the halo has the color of the background.
 

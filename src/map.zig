@@ -921,6 +921,7 @@ pub fn buildSceneWithRasters(
                 .ignore_placement = boolProp(sl, "icon-ignore-placement", arena, &ctx, &out.eval_errors),
                 .text_overlap = overlapOf(sl, "text-overlap", arena, &ctx, &out.eval_errors) orelse
                     if (boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
+                .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .{ .number = 0 }, &out.eval_errors), 0), 0, 1000)),
                 .halo = null,
             };
             if (sl.get("text-halo-color") != null) {
@@ -1713,6 +1714,8 @@ const SymbolLayer = struct {
     icon_overlap: symbol.Overlap,
     ignore_placement: bool,
     text_overlap: symbol.Overlap,
+    /// Spec text-padding, px around the box of a label.
+    text_padding: f32,
     /// The style's text-halo-color, or null to keep the scene background.
     halo: ?Color,
 };
@@ -1794,6 +1797,10 @@ fn layoutSymbolFeature(
 
         var common = symbol.Common{ .x = ax, .y = ay, .depth = sc.depth };
 
+        // The sign keeps later ones away, but not the name beside it: a sign
+        // and its own name never push each other out.
+        var icon_box: ?symbol.Box = null;
+
         // ---- icon
         icon: {
             const nv = evalProp(arena, resolveProp(sl, "icon-image") orelse break :icon, ctx, .null, errors);
@@ -1810,13 +1817,14 @@ fn layoutSymbolFeature(
                 @as(f32, @floatCast(asNum(evalProp(arena, resolveProp(sl, "icon-rotate").?, ctx, .{ .number = 0 }, errors), 0)));
             common.map_align = sc.sym.icon_map_align;
             var place = symbol.IconPlace{};
-            const av = evalProp(arena, resolveProp(sl, "icon-anchor").?, ctx, .null, errors);
-            if (av == .string) place.anchor = symbol.Anchor.parse(av.string) orelse .center;
+            place.anchor = anchorOf(evalProp(arena, resolveProp(sl, "icon-anchor").?, ctx, .null, errors)) orelse .center;
             place.offset = asPair(evalProp(arena, resolveProp(sl, "icon-offset").?, ctx, .null, errors)) orelse .{ 0, 0 };
             const alpha = opacityOf(sl, "icon-opacity", arena, ctx, errors);
             var box = try symbol.layoutIcon(arena, icon, size, place, common, quads);
             box.firm = sc.sym.icon_overlap == .never;
-            const placed = try collider.place(scaledBox(box, px, py, sc.size_scale), sc.sym.icon_overlap == .always, ignore_placement);
+            const ibox = scaledBox(box, px, py, sc.size_scale);
+            const placed = try collider.place(ibox, sc.sym.icon_overlap == .always, true);
+            if (placed and !ignore_placement) icon_box = ibox;
             if (!placed) {
                 quads.shrinkRetainingCapacity(quads.items.len - 6);
             } else {
@@ -1828,8 +1836,14 @@ fn layoutSymbolFeature(
         // ---- text
         if (assets.glyph_atlas) |ga| text: {
             const tv = evalProp(arena, resolveProp(sl, "text-field") orelse break :text, ctx, .null, errors);
-            const text = try eval_mod.plainText(arena, tv) orelse break :text;
+            var text = try eval_mod.plainText(arena, tv) orelse break :text;
             if (text.len == 0) break :text;
+            const casing = evalProp(arena, resolveProp(sl, "text-transform").?, ctx, .null, errors);
+            if (casing == .string and !std.mem.eql(u8, casing.string, "none")) {
+                const own = try arena.dupe(u8, text);
+                symbol.changeCase(own, std.mem.eql(u8, casing.string, "uppercase"));
+                text = own;
+            }
             const size: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-size").?, ctx, .{ .number = 16 }, errors), 16));
             var topts = symbol.TextOpts{ .size_px = size };
             topts.max_width_em = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-max-width").?, ctx, .{ .number = 10 }, errors), 10));
@@ -1841,15 +1855,8 @@ fn layoutSymbolFeature(
             if (halo_px > 0 and size > 0) {
                 topts.weight = @floatCast(@min(0.45, halo_px * 3.0 / @as(f64, size)));
             }
-            if (resolveProp(sl, "text-anchor")) |apv| {
-                const av = evalProp(arena, apv, ctx, .null, errors);
-                if (av == .string) {
-                    if (symbol.Anchor.parse(av.string)) |anch| topts.anchor = anch;
-                }
-            }
-            if (resolveProp(sl, "text-offset")) |opv| {
-                if (asPair(evalProp(arena, opv, ctx, .null, errors))) |o| topts.offset_em = o;
-            }
+            topts.letter_spacing_em = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-letter-spacing").?, ctx, .{ .number = 0 }, errors), 0));
+            const places = try textPlaces(arena, sl, ctx, errors);
             var tcolor: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
             if (resolveProp(sl, "text-color")) |cpv| {
                 if (asColor(evalProp(arena, cpv, ctx, .null, errors))) |c| tcolor = c;
@@ -1875,18 +1882,30 @@ fn layoutSymbolFeature(
                 tcommon.rotate_deg = 0;
             }
             const scratch_before = text_scratch.items.len;
-            var box = (try symbol.layoutText(arena, text, ga, topts, tcommon, text_scratch, missing_glyphs)) orelse break :text;
-            box.firm = sc.sym.text_overlap == .never;
-            const sbox = scaledBox(box, px, py, sc.size_scale);
-            // An allow-overlap label always draws and is never gated; a
-            // collided one also learns its zoom-out slack.
-            const res = if (sc.sym.text_overlap == .always)
-                symbol.Collider.PlaceResult{ .placed = try collider.place(sbox, true, false) }
-            else
-                try collider.placeWithSlack(sbox, false, false);
-            if (!res.placed) {
+            var res = symbol.Collider.PlaceResult{ .placed = false };
+            // The first place that is free. A style names more than one only
+            // for a name that may go around its point.
+            for (places) |place| {
+                topts.anchor = place.anchor;
+                topts.offset_em = place.offset_em;
+                glyph_runs.clearRetainingCapacity();
+                var box = (try symbol.layoutText(arena, text, ga, topts, tcommon, text_scratch, missing_glyphs)) orelse break :text;
+                box.firm = sc.sym.text_overlap == .never;
+                box.x0 -= sc.sym.text_padding;
+                box.y0 -= sc.sym.text_padding;
+                box.x1 += sc.sym.text_padding;
+                box.y1 += sc.sym.text_padding;
+                const sbox = scaledBox(box, px, py, sc.size_scale);
+                // An allow-overlap label always draws and is never gated; a
+                // collided one also learns its zoom-out slack.
+                res = if (sc.sym.text_overlap == .always)
+                    symbol.Collider.PlaceResult{ .placed = try collider.place(sbox, true, false) }
+                else
+                    try collider.placeWithSlack(sbox, false, false);
+                if (res.placed) break;
                 text_scratch.shrinkRetainingCapacity(scratch_before);
-            } else {
+            }
+            if (res.placed) {
                 if (res.slack) |slack| {
                     // Collision ran at the build zoom, but the scene draws at
                     // the live zoom: zooming out converges anchors on screen
@@ -1911,6 +1930,7 @@ fn layoutSymbolFeature(
                 }
             }
         }
+        if (icon_box) |box| try collider.record(box);
     }
 }
 
@@ -1956,6 +1976,45 @@ fn scaledBox(box: symbol.Box, px: f32, py: f32, scale: f32) symbol.Box {
         .y1 = py + box.y1 * scale,
         .firm = box.firm,
     };
+}
+
+/// The places where a label may stand, the best one first. There is always one.
+fn textPlaces(arena: std.mem.Allocator, sl: *const styles.Layer, ctx: *eval_mod.Context, errors: *usize) error{OutOfMemory}![]const symbol.TextPlace {
+    var places: std.ArrayList(symbol.TextPlace) = .empty;
+    const pairs = evalProp(arena, resolveProp(sl, "text-variable-anchor-offset").?, ctx, .null, errors);
+    if (pairs == .array) {
+        var i: usize = 0;
+        while (i + 1 < pairs.array.len and places.items.len < max_text_places) : (i += 2) {
+            const anchor = anchorOf(pairs.array[i]) orelse continue;
+            const offset = asPair(pairs.array[i + 1]) orelse continue;
+            try places.append(arena, .{ .anchor = anchor, .offset_em = offset });
+        }
+        if (places.items.len > 0) return places.items;
+    }
+    const radial: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-radial-offset").?, ctx, .{ .number = 0 }, errors), 0));
+    const offset = asPair(evalProp(arena, resolveProp(sl, "text-offset").?, ctx, .null, errors)) orelse .{ 0, 0 };
+    const anchors = evalProp(arena, resolveProp(sl, "text-variable-anchor").?, ctx, .null, errors);
+    if (anchors == .array) {
+        for (anchors.array) |v| {
+            if (places.items.len == max_text_places) break;
+            const anchor = anchorOf(v) orelse continue;
+            try places.append(arena, .{
+                .anchor = anchor,
+                .offset_em = if (radial != 0) symbol.radialOffset(anchor, radial) else symbol.sideOffset(anchor, offset),
+            });
+        }
+        if (places.items.len > 0) return places.items;
+    }
+    const anchor = anchorOf(evalProp(arena, resolveProp(sl, "text-anchor").?, ctx, .null, errors)) orelse .center;
+    try places.append(arena, .{ .anchor = anchor, .offset_em = if (radial != 0) symbol.radialOffset(anchor, radial) else offset });
+    return places.items;
+}
+
+/// There are nine anchors, so more places than that are no help.
+const max_text_places = 9;
+
+fn anchorOf(v: Value) ?symbol.Anchor {
+    return if (v == .string) symbol.Anchor.parse(v.string) else null;
 }
 
 fn overlapOf(sl: *const styles.Layer, name: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) ?symbol.Overlap {

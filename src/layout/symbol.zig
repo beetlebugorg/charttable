@@ -189,6 +189,93 @@ pub fn layoutIcon(
     return turned;
 }
 
+/// Where a label stands: the spec anchor, and the offset in ems.
+pub const TextPlace = struct { anchor: Anchor, offset_em: [2]f32 };
+
+/// The offset of spec text-radial-offset: `r` ems away from the point, on the
+/// side where the label is.
+pub fn radialOffset(anchor: Anchor, r: f32) [2]f32 {
+    const d = r / @sqrt(2.0);
+    return switch (anchor) {
+        .center => .{ 0, 0 },
+        .left => .{ r, 0 },
+        .right => .{ -r, 0 },
+        .top => .{ 0, r },
+        .bottom => .{ 0, -r },
+        .top_left => .{ d, d },
+        .top_right => .{ -d, d },
+        .bottom_left => .{ d, -d },
+        .bottom_right => .{ -d, -d },
+    };
+}
+
+/// The offset of spec text-offset for one of the anchors that may vary: its
+/// size counts, and the anchor gives the side.
+pub fn sideOffset(anchor: Anchor, offset: [2]f32) [2]f32 {
+    const x = @abs(offset[0]);
+    const y = @abs(offset[1]);
+    return .{
+        switch (anchor) {
+            .left, .top_left, .bottom_left => x,
+            .right, .top_right, .bottom_right => -x,
+            else => 0,
+        },
+        switch (anchor) {
+            .top, .top_left, .top_right => y,
+            .bottom, .bottom_left, .bottom_right => -y,
+            else => 0,
+        },
+    };
+}
+
+/// Write a label in capital or in small letters, in place. A letter whose
+/// other form has another number of bytes stays, so the parts of a formatted
+/// text keep their ends.
+pub fn changeCase(text: []u8, upper: bool) void {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c < 0x80) {
+            text[i] = if (upper) std.ascii.toUpper(c) else std.ascii.toLower(c);
+            i += 1;
+            continue;
+        }
+        const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
+        if (n == 2 and i + 2 <= text.len) {
+            if (std.unicode.utf8Decode(text[i..][0..2])) |cp| {
+                const other = otherCase(cp, upper);
+                if (other >= 0x80 and other < 0x800) _ = std.unicode.utf8Encode(other, text[i..][0..2]) catch {};
+            } else |_| {}
+        }
+        i += n;
+    }
+}
+
+/// The other form of a letter of Latin, Greek, or Cyrillic with two bytes.
+fn otherCase(cp: u21, upper: bool) u21 {
+    const Row = struct { first: u21, last: u21, down: u21 };
+    // Small letters that are `down` after their capital.
+    const rows = [_]Row{
+        .{ .first = 0xE0, .last = 0xF6, .down = 0x20 },
+        .{ .first = 0xF8, .last = 0xFE, .down = 0x20 },
+        .{ .first = 0x3B1, .last = 0x3C1, .down = 0x20 },
+        .{ .first = 0x3C3, .last = 0x3CB, .down = 0x20 },
+        .{ .first = 0x430, .last = 0x44F, .down = 0x20 },
+        .{ .first = 0x450, .last = 0x45F, .down = 0x50 },
+    };
+    for (rows) |r| {
+        if (upper and cp >= r.first and cp <= r.last) return cp - r.down;
+        if (!upper and cp + r.down >= r.first and cp + r.down <= r.last) return cp + r.down;
+    }
+    // Pairs side by side: the capital is even in these, and odd in the next.
+    const even = (cp >= 0x100 and cp <= 0x12F) or (cp >= 0x132 and cp <= 0x137) or (cp >= 0x14A and cp <= 0x177);
+    const odd = (cp >= 0x139 and cp <= 0x148) or (cp >= 0x179 and cp <= 0x17E);
+    if (!even and !odd) return cp;
+    const is_upper = (cp % 2 == 0) == even;
+    if (upper == is_upper) return cp;
+    return if (upper) cp - 1 else cp + 1;
+}
+
 pub const TextOpts = struct {
     size_px: f32 = 16,
     anchor: Anchor = .center,
@@ -198,6 +285,8 @@ pub const TextOpts = struct {
     weight: f32 = 0,
     /// Spec text-max-width, ems: the greedy wrap point. 0 never wraps.
     max_width_em: f32 = 10,
+    /// Spec text-letter-spacing, ems.
+    letter_spacing_em: f32 = 0,
     /// The parts of a formatted text, in the order of their `end`.
     runs: []const Run = &.{},
     /// Takes the part of each glyph that is drawn, for the color of its six
@@ -225,6 +314,8 @@ const cap_height_em: f32 = 0.72;
 const Label = struct {
     text: []const u8,
     runs: []const Run = &.{},
+    /// Spec text-letter-spacing, px after each letter.
+    spacing: f32 = 0,
 
     /// The letters of `slice`, which lies inside `text`.
     fn letters(self: Label, slice: []const u8) Codepoints {
@@ -353,12 +444,12 @@ fn measureMore(m: *Metrics, label: Label, text: []const u8, atlas: *const glyphs
     while (it.next()) |cp| {
         const r = it.style();
         const shaped = glyphOf(atlas, cp) orelse {
-            m.width += glyph_em_px * 0.5 * scale * r.scale;
+            m.width += glyph_em_px * 0.5 * scale * r.scale + label.spacing;
             continue;
         };
         const g = shaped.m;
         const s = scale * r.scale * shaped.scale;
-        m.width += g.advance * s;
+        m.width += g.advance * s + label.spacing;
         if (g.h > 0) {
             const up = (raiseOf(r, line_scale) + shaped.up * r.scale) * glyph_em_px * scale;
             m.ascent = @max(m.ascent, g.top * s + up);
@@ -454,7 +545,7 @@ pub fn layoutText(
     }
 
     var lines: [max_lines][]const u8 = undefined;
-    const label = Label{ .text = text, .runs = opts.runs };
+    const label = Label{ .text = text, .runs = opts.runs, .spacing = opts.letter_spacing_em * em };
     const n_lines = wrapLines(label, atlas, scale, opts.max_width_em * em, &lines);
     if (n_lines == 0) return null;
 
@@ -506,7 +597,7 @@ pub fn layoutText(
         while (it.next()) |cp| {
             const r = it.style();
             const shaped = glyphOf(atlas, cp) orelse {
-                pen += glyph_em_px * 0.5 * scale * r.scale;
+                pen += glyph_em_px * 0.5 * scale * r.scale + label.spacing;
                 continue;
             };
             const g = shaped.m;
@@ -522,7 +613,7 @@ pub fn layoutText(
                 try emitQuad(gpa, quads, common, gx0, gy0, gx0 + gw, gy0 + gh, .{ g.u0, g.v0, g.u1, g.v1 }, opts.weight);
                 if (opts.glyph_runs) |list| try list.append(gpa, @intCast(it.run));
             }
-            pen += g.advance * s;
+            pen += g.advance * s + label.spacing;
         }
     }
     return box;
@@ -787,8 +878,8 @@ pub const Collider = struct {
         return true;
     }
 
-    /// Record `box` so later placements collide with it.
-    fn record(self: *Collider, box: Box) !void {
+    /// Record `box`, which `place` took, so later placements collide with it.
+    pub fn record(self: *Collider, box: Box) !void {
         if (cellsOf(box)) |c| {
             var cy = c.y0;
             while (cy <= c.y1) : (cy += 1) {

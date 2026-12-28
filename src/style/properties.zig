@@ -61,6 +61,9 @@ pub const ValueType = union(enum) {
     number_array: ?u8,
     /// Array of strings (text-font).
     string_array,
+    /// Pairs of an anchor and an offset (text-variable-anchor-offset):
+    /// ["top", [0, 1], "left", [1, 0]].
+    anchor_offsets,
 };
 
 pub const Prop = struct {
@@ -95,6 +98,8 @@ const anchor_variants = [_][]const u8{
 };
 
 const overlap_variants = [_][]const u8{ "never", "always", "cooperative" };
+
+const transform_variants = [_][]const u8{ "none", "uppercase", "lowercase" };
 
 const zero_pair = [_]Value{ .{ .number = 0 }, .{ .number = 0 } };
 // "Defaults to ["Open Sans Regular","Arial Unicode MS Regular"]".
@@ -200,6 +205,19 @@ pub const symbol_props = [_]Prop{
     .{ .name = "text-anchor", .scope = .layout, .value_type = .{ .enumeration = &anchor_variants }, .default = .{ .string = "center" }, .data_driven = true },
     // "Defaults to [0,0]", ems; data-driven (0.35.0).
     .{ .name = "text-offset", .scope = .layout, .value_type = .{ .number_array = 2 }, .default = .{ .array = &zero_pair }, .data_driven = true },
+    // "Defaults to 0", ems, range [0, ∞); data-driven (0.54.0).
+    .{ .name = "text-radial-offset", .scope = .layout, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    // No printed default. Not data-driven.
+    .{ .name = "text-variable-anchor", .scope = .layout, .value_type = .string_array, .default = .null, .data_driven = false },
+    // No printed default; data-driven (3.3.0).
+    .{ .name = "text-variable-anchor-offset", .scope = .layout, .value_type = .anchor_offsets, .default = .null, .data_driven = true },
+    // "Defaults to 0", ems; data-driven (0.40.0).
+    .{ .name = "text-letter-spacing", .scope = .layout, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    // "Defaults to \"none\""; data-driven (0.33.0).
+    .{ .name = "text-transform", .scope = .layout, .value_type = .{ .enumeration = &transform_variants }, .default = .{ .string = "none" }, .data_driven = true },
+    // "Defaults to 2", pixels, range [0, ∞). Not data-driven. A style that
+    // does not set it gets no space here.
+    .{ .name = "text-padding", .scope = .layout, .value_type = .number, .default = .null, .data_driven = false },
     // "Defaults to 45", degrees. Not data-driven (interpolate only).
     .{ .name = "text-max-angle", .scope = .layout, .value_type = .number, .default = .{ .number = 45 }, .data_driven = false },
     // "Defaults to false". Not data-driven.
@@ -298,6 +316,18 @@ pub fn coerce(vt: ValueType, v: Value) ?Value {
             }
             for (v.array) |item| {
                 if (item != .number) return null;
+            }
+            return v;
+        },
+        .anchor_offsets => if (v == .array) {
+            if (v.array.len == 0 or v.array.len % 2 != 0) return null;
+            for (v.array, 0..) |item, i| {
+                if (i % 2 == 0) {
+                    if (item != .string) return null;
+                    for (anchor_variants) |s| {
+                        if (std.mem.eql(u8, s, item.string)) break;
+                    } else return null;
+                } else if (coerce(.{ .number_array = 2 }, item) == null) return null;
             }
             return v;
         },

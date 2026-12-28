@@ -59,7 +59,7 @@ Labels of two tiles can overlap, so each build places the symbols of all its til
 1. A symbol of an earlier layer of the style goes before a symbol of a later layer.
 2. In one layer, the tiles have a fixed order. In one tile, a lower `symbol-sort-key` goes first.
 
-A symbol that overlaps a placed one is not in the scene, unless the layer permits it with `icon-allow-overlap` or `text-allow-overlap`. The icon and the label of one feature get their places separately, so one can show without the other.
+A symbol that overlaps a placed one is not in the scene, unless the layer permits it with `icon-allow-overlap` or `text-allow-overlap`. The icon and the label of one feature get their places separately, so one can show without the other. They never push each other out.
 
 A symbol keeps its size on the screen during a zoom. The build also computes the zoom at which each label touches its neighbor, and the shader hides the label below that zoom. So labels do not pile up while the user zooms out and before the next scene is ready.
 

@@ -361,3 +361,84 @@ test "signs and names take their opacity" {
         try expectEqual([4]u8{ 255, 255, 255, 102 }, d.built.quad_paint[r.first].color);
     };
 }
+
+test "a name draws beside its own sign, also where their boxes touch" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"icon-image": "can", "text-field": "4"}
+    , &one);
+    try expectEqual(@as(usize, 6), d.signs().len);
+    try expectEqual(@as(usize, 6), d.letters().len);
+    // The sign of another place still keeps the name away.
+    const two = try draw(a,
+        \\"layout": {"icon-image": ["case", ["==", ["get", "kind"], "can"], "can", ""],
+        \\           "text-field": ["case", ["==", ["get", "kind"], "can"], "", "4"]}
+    , &near);
+    try expectEqual(@as(usize, 6), two.signs().len);
+    try expectEqual(@as(usize, 0), two.letters().len);
+}
+
+test "a name goes to the first free side of its point" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The second point is 20 px to the right of the first one.
+    const row = [_]Mark{ .{ .x = 1160, .y = 1000, .kind = "can" }, .{ .x = 1000, .y = 1000 } };
+
+    const d = try draw(a,
+        \\"layout": {"text-field": "48", "text-size": 24, "text-overlap": "never",
+        \\           "text-variable-anchor": ["left", "right"], "text-radial-offset": 0.5}
+    , &row);
+    try expectEqual(@as(usize, 24), d.letters().len);
+    try expect(edges(d.letters(), 0).x0 > 0);
+    try expect(edges(d.letters(), 3).x1 < 0);
+
+    // With the offset of each side, and by a feature.
+    const o = try draw(a,
+        \\"layout": {"text-field": "48", "text-size": 24,
+        \\           "text-variable-anchor-offset": ["case", ["==", ["get", "kind"], "can"],
+        \\             ["literal", ["left", [1, 0]]], ["literal", ["left", [1, 0], "right", [-2, 0]]]]}
+    , &row);
+    try expectEqual(@as(usize, 24), o.letters().len);
+    // One em is 24 px, and the cell of a letter begins 3 px before its ink.
+    try expectApprox(@as(f32, 21), edges(o.letters(), 0).x0, 1e-3);
+    try expectApprox(@as(f32, -48 - 30 - 3), edges(o.letters(), 2).x0, 1e-3);
+}
+
+test "text-padding keeps the next name further away" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 40 px apart; each name is 30 px wide.
+    const row = [_]Mark{ .{ .x = 1000, .y = 1000 }, .{ .x = 1320, .y = 1000 } };
+    const name = "\"layout\": {\"text-size\": 24, \"text-field\": \"48\"";
+
+    try expectEqual(@as(usize, 24), (try draw(a, name ++ "}", &row)).letters().len);
+    try expectEqual(@as(usize, 24), (try draw(a, name ++ ", \"text-padding\": 4}", &row)).letters().len);
+    try expectEqual(@as(usize, 12), (try draw(a, name ++ ", \"text-padding\": 6}", &row)).letters().len);
+}
+
+test "text-letter-spacing and text-transform change the letters" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"text-size": 24, "text-field": "48", "text-letter-spacing": 0.25}
+    , &one);
+    try expectApprox(@as(f32, 15 + 6), edges(d.letters(), 1).x0 - edges(d.letters(), 0).x0, 1e-3);
+
+    const m = try draw(a,
+        \\"layout": {"text-field": "M", "text-transform": "lowercase"}
+    , &one);
+    try expectEqual(@as(usize, 6), m.letters().len);
+
+    var word = "s\u{e3}o \u{17c}\u{f3}\u{142}w \u{431} \u{3b2} \u{df}\u{f7}\u{ff} \u{20ac}".*;
+    @import("layout/symbol.zig").changeCase(&word, true);
+    try std.testing.expectEqualStrings("S\u{c3}O \u{17b}\u{d3}\u{141}W \u{411} \u{392} \u{df}\u{f7}\u{ff} \u{20ac}", &word);
+    @import("layout/symbol.zig").changeCase(&word, false);
+    try std.testing.expectEqualStrings("s\u{e3}o \u{17c}\u{f3}\u{142}w \u{431} \u{3b2} \u{df}\u{f7}\u{ff} \u{20ac}", &word);
+}

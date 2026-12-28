@@ -23,7 +23,6 @@ The camera has a position, a zoom, and a bearing. There is no pitch, terrain in 
 - **No text shaping.** The layout puts one glyph for each codepoint, from left to right. Scripts that join letters or go from right to left, such as Arabic, do not draw correctly.
 - **Straight text on lines.** A label on a line is straight, at the angle of the line at its center. It does not bend with the line.
 - **At most eight lines** in one label. The other lines do not draw.
-- **An icon hides the text on top of it.** An icon and a text of the same feature can collide. Only the icon draws when the two are on the same point and overlap is off.
 - **The collision test ignores the rotation of the map.** It runs when the scene builds, with the map at north up. Labels can overlap on a rotated map.
 - **SDF icons.** The key `sdf` of a sprite index is ignored. An icon always has the colors of its image.
 
