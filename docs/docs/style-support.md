@@ -165,6 +165,7 @@ These rules of the text differ from the spec, and give no diagnostic:
 
 - **A number draws no text.** `["get", "depth"]` with a number draws no label. Write `["to-string", ["get", "depth"]]`.
 - **A token stays as it is.** `"{name}"` draws the characters of the token. Write `["get", "name"]`.
+- **A small digit is made from the normal one.** The sheet of glyphs can have no `₈` or `⁸`. Then the normal digit draws, smaller and at that height, and the host gets no missing glyph.
 - **An icon hides the text on top of it.** An icon and a text of the same feature can collide. With the default `text-anchor` and `text-offset`, both are on the same point, and only the icon draws. Move the text with `text-anchor` and `text-offset`, or set `text-allow-overlap`.
 - **A halo color with an expression on a feature** does not get the data of the feature. The layer has one halo color.
 - **The alpha of the halo color has no effect.** With no `text-halo-color`, the halo has the color of the background.

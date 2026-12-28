@@ -256,3 +256,36 @@ test "an expression that names an image gives its name to a tap" {
     try std.testing.expectEqualStrings("can", hits[0].get("icon-image").?.string);
     try std.testing.expectEqualStrings("48", hits[0].get("text-field").?.string);
 }
+
+test "a depth keeps its small low digit when the letters have none" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Four and eight tenths: a normal 4 and a low 8.
+    const d = try draw(a,
+        \\"layout": {"text-field": "4\u2088", "text-size": 20, "text-anchor": "left"}
+    , &one);
+    try expectEqual(@as(usize, 12), d.letters().len);
+    try expectEqual(@as(usize, 0), d.built.missing_glyphs.len);
+    const big = edges(d.letters(), 0);
+    const low = edges(d.letters(), 1);
+    try expectApprox((big.y1 - big.y0) * 0.6, low.y1 - low.y0, 1e-3);
+    // It begins where the pen of the 4 ends, and hangs below the baseline.
+    const border = 3.0 * 20.0 / 24.0;
+    try expectApprox(@as(f32, 12.5), (low.x0 + border * 0.6) - (big.x0 + border), 1e-3);
+    try expectApprox(@as(f32, 2.8), (low.y1 - border * 0.6) - (big.y1 - border), 1e-3);
+
+    // A small high digit stands above it.
+    const h = try draw(a,
+        \\"layout": {"text-field": "4\u2074\u00b2", "text-size": 20, "text-anchor": "left"}
+    , &one);
+    try expectEqual(@as(usize, 18), h.letters().len);
+    try expect(edges(h.letters(), 1).y1 < edges(h.letters(), 0).y1 - 5);
+
+    // A letter that nobody can make is still asked for.
+    const x = try draw(a,
+        \\"layout": {"text-field": "4\u2099"}
+    , &one);
+    try expectEqual(@as(usize, 1), x.built.missing_glyphs.len);
+}

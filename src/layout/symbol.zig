@@ -254,6 +254,38 @@ const Codepoints = struct {
     }
 };
 
+/// A small digit above or below the line, made from the normal one.
+const Small = struct { digit: u21, up: f32 };
+
+/// Its size and its two places, as a part of the em. They are the ones of most
+/// fonts that have the small digits.
+const small_scale: f32 = 0.6;
+const small_low: f32 = -0.14;
+const small_high: f32 = 0.33;
+
+fn smallDigit(cp: u21) ?Small {
+    return switch (cp) {
+        0x2080...0x2089 => .{ .digit = '0' + (cp - 0x2080), .up = small_low },
+        0x2070, 0x2074...0x2079 => .{ .digit = '0' + (cp - 0x2070), .up = small_high },
+        0xB9 => .{ .digit = '1', .up = small_high },
+        0xB2, 0xB3 => .{ .digit = '2' + (cp - 0xB2), .up = small_high },
+        else => null,
+    };
+}
+
+/// A glyph and how it draws: a factor of the size, and ems above the baseline.
+const Shaped = struct { m: glyphs.GlyphMetrics, scale: f32 = 1, up: f32 = 0 };
+
+/// The glyph of a letter. A chart writes the tenths of a depth as a small low
+/// digit, and most sheets of letters have none. 4.8 without its 8 is another
+/// depth, so the normal digit takes its place, smaller and lower.
+fn glyphOf(atlas: *const glyphs.GlyphAtlas, cp: u21) ?Shaped {
+    if (atlas.get(cp)) |m| return .{ .m = m };
+    const small = smallDigit(cp) orelse return null;
+    const m = atlas.get(small.digit) orelse return null;
+    return .{ .m = m, .scale = small_scale, .up = small.up };
+}
+
 /// How far a smaller part goes up in a line of the scale `line_scale`, ems.
 fn raiseOf(r: Run, line_scale: f32) f32 {
     return switch (r.valign) {
@@ -277,14 +309,15 @@ fn measureMore(m: *Metrics, label: Label, text: []const u8, atlas: *const glyphs
     var it = label.letters(text);
     while (it.next()) |cp| {
         const r = it.style();
-        const s = scale * r.scale;
-        const g = atlas.get(cp) orelse {
-            m.width += glyph_em_px * 0.5 * s;
+        const shaped = glyphOf(atlas, cp) orelse {
+            m.width += glyph_em_px * 0.5 * scale * r.scale;
             continue;
         };
+        const g = shaped.m;
+        const s = scale * r.scale * shaped.scale;
         m.width += g.advance * s;
         if (g.h > 0) {
-            const up = raiseOf(r, line_scale) * glyph_em_px * scale;
+            const up = (raiseOf(r, line_scale) + shaped.up * r.scale) * glyph_em_px * scale;
             m.ascent = @max(m.ascent, g.top * s + up);
             m.descent = @max(m.descent, (g.h - 2 * @as(f32, @floatFromInt(glyphs.buffer_px)) - g.top) * s - up);
             m.inked = true;
@@ -372,7 +405,7 @@ pub fn layoutText(
         var scan = Codepoints{ .text = text };
         while (scan.next()) |cp| {
             if (cp == '\n' or cp == ' ') continue;
-            if (atlas.get(cp) != null) continue;
+            if (glyphOf(atlas, cp) != null) continue;
             set.put(gpa, cp, {}) catch {};
         }
     }
@@ -429,15 +462,16 @@ pub fn layoutText(
         var it = label.letters(ln);
         while (it.next()) |cp| {
             const r = it.style();
-            const s = scale * r.scale;
-            const g = atlas.get(cp) orelse {
-                pen += glyph_em_px * 0.5 * s;
+            const shaped = glyphOf(atlas, cp) orelse {
+                pen += glyph_em_px * 0.5 * scale * r.scale;
                 continue;
             };
+            const g = shaped.m;
+            const s = scale * r.scale * shaped.scale;
             if (g.h > 0) {
                 const buf: f32 = @floatFromInt(glyphs.buffer_px);
                 // The padded SDF cell, positioned by the unpadded ink metrics.
-                const up = raiseOf(r, scales[li]) * em;
+                const up = (raiseOf(r, scales[li]) + shaped.up * r.scale) * em;
                 const gx0 = dx + pen + (g.left - buf) * s;
                 const gy0 = dy - up - (g.top + buf) * s;
                 const gw = g.w * s;
