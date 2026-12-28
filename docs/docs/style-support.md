@@ -140,9 +140,12 @@ To draw an outline, add a `line` layer on the same source layer.
 | `icon-image` | Yes. A name with no image goes to the missing-image callback. | Yes |
 | `icon-size`, `icon-rotate` | Yes | Yes |
 | `icon-allow-overlap`, `icon-ignore-placement` | Yes | No |
+| `icon-overlap` | Yes. While it is not set, `icon-allow-overlap` holds. | No |
+| `icon-anchor`, `icon-offset` | Yes | Yes |
+| `icon-opacity` | Yes | Yes |
 | `icon-rotation-alignment` | Yes | No |
-| `icon-anchor`, `icon-offset`, `icon-optional`, `icon-overlap`, `icon-padding`, `icon-keep-upright`, `icon-pitch-alignment`, `icon-text-fit`, `icon-text-fit-padding` | Skipped. The center of an icon is on its point. | |
-| `icon-opacity`, `icon-color`, `icon-halo-blur`, `icon-halo-color`, `icon-halo-width`, `icon-translate`, `icon-translate-anchor` | Skipped. An icon has the colors of its image. | |
+| `icon-optional`, `icon-padding`, `icon-keep-upright`, `icon-pitch-alignment`, `icon-text-fit`, `icon-text-fit-padding` | Skipped | |
+| `icon-color`, `icon-halo-blur`, `icon-halo-color`, `icon-halo-width`, `icon-translate`, `icon-translate-anchor` | Skipped. An icon has the colors of its image. | |
 
 ### Symbol: text
 
@@ -154,12 +157,14 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-halo-width` | Yes | Yes |
 | `text-halo-color` | Yes, with one color for the layer. See the notes below. | No |
 | `text-allow-overlap` | Yes. It also lets the icons of the layer overlap. | No |
+| `text-overlap` | Yes. While it is not set, `text-allow-overlap` holds. | No |
+| `text-opacity` | Yes | Yes |
 | `text-rotation-alignment` | Yes | No |
 | `text-max-angle` | Yes, on a line. It also applies to the icons of the layer. | No |
 | `text-font` | No effect. A map has one set of glyphs. | |
 | `text-halo-blur`, `text-optional` | No effect | |
-| `text-ignore-placement`, `text-justify`, `text-keep-upright`, `text-letter-spacing`, `text-line-height`, `text-overlap`, `text-padding`, `text-pitch-alignment`, `text-radial-offset`, `text-rotate`, `text-transform`, `text-variable-anchor`, `text-variable-anchor-offset`, `text-writing-mode` | Skipped | |
-| `text-opacity`, `text-translate`, `text-translate-anchor` | Skipped | |
+| `text-ignore-placement`, `text-justify`, `text-keep-upright`, `text-letter-spacing`, `text-line-height`, `text-padding`, `text-pitch-alignment`, `text-radial-offset`, `text-rotate`, `text-transform`, `text-variable-anchor`, `text-variable-anchor-offset`, `text-writing-mode` | Skipped | |
+| `text-translate`, `text-translate-anchor` | Skipped | |
 
 These rules of the text differ from the spec, and give no diagnostic:
 

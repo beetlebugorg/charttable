@@ -289,3 +289,75 @@ test "a depth keeps its small low digit when the letters have none" {
     , &one);
     try expectEqual(@as(usize, 1), x.built.missing_glyphs.len);
 }
+
+/// Two signs whose boxes overlap: 8 px each, 4 px apart at zoom 10, where a
+/// tile of 4096 units has 512 px.
+const near = [_]Mark{ .{ .x = 1000, .y = 1000, .kind = "can" }, .{ .x = 1032, .y = 1000, .kind = "cone" } };
+
+test "icon-overlap decides if signs may lie over each other" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const image = "\"layout\": {\"icon-image\": [\"get\", \"kind\"], ";
+
+    try expectEqual(@as(usize, 6), (try draw(a, image ++ "\"icon-size\": 1}", &near)).signs().len);
+    try expectEqual(@as(usize, 6), (try draw(a, image ++ "\"icon-overlap\": \"never\"}", &near)).signs().len);
+    try expectEqual(@as(usize, 12), (try draw(a, image ++ "\"icon-overlap\": \"always\"}", &near)).signs().len);
+    try expectEqual(@as(usize, 12), (try draw(a, image ++ "\"icon-overlap\": \"cooperative\"}", &near)).signs().len);
+    // The older property holds only while the new one is not there.
+    try expectEqual(@as(usize, 12), (try draw(a, image ++ "\"icon-allow-overlap\": true}", &near)).signs().len);
+    try expectEqual(@as(usize, 6), (try draw(a, image ++ "\"icon-overlap\": \"never\", \"icon-allow-overlap\": true}", &near)).signs().len);
+}
+
+test "a sign stands on its foot where icon-anchor and icon-offset put it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const foot = edges((try draw(a,
+        \\"layout": {"icon-image": "can", "icon-anchor": "bottom"}
+    , &one)).signs(), 0);
+    try expectEqual(Edges{ .x0 = -4, .y0 = -8, .x1 = 4, .y1 = 0 }, foot);
+
+    // The offset is in px of the image, so the size scales it.
+    const off = edges((try draw(a,
+        \\"layout": {"icon-image": "can", "icon-size": 2, "icon-offset": [3, -5]}
+    , &one)).signs(), 0);
+    try expectEqual(Edges{ .x0 = -2, .y0 = -18, .x1 = 14, .y1 = -2 }, off);
+
+    // Turned by a quarter, the sign goes around its point.
+    const turned = edges((try draw(a,
+        \\"layout": {"icon-image": "can", "icon-anchor": "bottom", "icon-rotate": 90}
+    , &one)).signs(), 0);
+    try expectApprox(@as(f32, 0), turned.x0, 1e-3);
+    try expectApprox(@as(f32, 8), turned.x1, 1e-3);
+}
+
+test "two signs of one point that stand apart both draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const both = [_]Mark{ .{ .x = 1000, .y = 1000, .kind = "can" }, .{ .x = 1000, .y = 1000, .kind = "cone" } };
+
+    // One stands above the point and one is turned to its right.
+    const d = try draw(a,
+        \\"layout": {"icon-image": ["get", "kind"], "icon-anchor": "bottom", "icon-offset": [0, -5],
+        \\           "icon-rotate": ["match", ["get", "kind"], "cone", 90, 0]}
+    , &both);
+    try expectEqual(@as(usize, 12), d.signs().len);
+}
+
+test "signs and names take their opacity" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"icon-image": "can", "icon-overlap": "always", "text-field": "4", "text-overlap": "always"},
+        \\"paint": {"icon-opacity": 0.4, "text-opacity": 0.5, "text-color": "rgba(255, 0, 0, 0.5)"}
+    , &one);
+    try expectEqual([4]u8{ 255, 0, 0, 64 }, d.letterColor(0));
+    for (d.built.ranges) |r| if (r.kind == .symbol) {
+        try expectEqual([4]u8{ 255, 255, 255, 102 }, d.built.quad_paint[r.first].color);
+    };
+}

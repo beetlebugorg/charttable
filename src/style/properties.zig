@@ -94,6 +94,8 @@ const anchor_variants = [_][]const u8{
     "top-left", "top-right", "bottom-left", "bottom-right",
 };
 
+const overlap_variants = [_][]const u8{ "never", "always", "cooperative" };
+
 const zero_pair = [_]Value{ .{ .number = 0 }, .{ .number = 0 } };
 // "Defaults to ["Open Sans Regular","Arial Unicode MS Regular"]".
 const font_default = [_]Value{
@@ -172,6 +174,13 @@ pub const symbol_props = [_]Prop{
     .{ .name = "icon-rotate", .scope = .layout, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
     // "Defaults to false". Not data-driven.
     .{ .name = "icon-allow-overlap", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
+    // No printed default; `icon-allow-overlap` holds while it is unset. Not
+    // data-driven.
+    .{ .name = "icon-overlap", .scope = .layout, .value_type = .{ .enumeration = &overlap_variants }, .default = .null, .data_driven = false },
+    // "Defaults to \"center\""; data-driven (0.40.0).
+    .{ .name = "icon-anchor", .scope = .layout, .value_type = .{ .enumeration = &anchor_variants }, .default = .{ .string = "center" }, .data_driven = true },
+    // "Defaults to [0,0]", pixels times icon-size; data-driven (0.29.0).
+    .{ .name = "icon-offset", .scope = .layout, .value_type = .{ .number_array = 2 }, .default = .{ .array = &zero_pair }, .data_driven = true },
     // "Defaults to false". Not data-driven.
     .{ .name = "icon-ignore-placement", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
     // "Defaults to \"auto\"". Not data-driven.
@@ -195,9 +204,16 @@ pub const symbol_props = [_]Prop{
     .{ .name = "text-max-angle", .scope = .layout, .value_type = .number, .default = .{ .number = 45 }, .data_driven = false },
     // "Defaults to false". Not data-driven.
     .{ .name = "text-allow-overlap", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
+    // No printed default; `text-allow-overlap` holds while it is unset. Not
+    // data-driven.
+    .{ .name = "text-overlap", .scope = .layout, .value_type = .{ .enumeration = &overlap_variants }, .default = .null, .data_driven = false },
     // "Defaults to false". Not data-driven.
     .{ .name = "text-optional", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
     visibility_prop,
+    // "Defaults to 1", range [0, 1]; data-driven (0.33.0).
+    .{ .name = "icon-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
+    // "Defaults to 1", range [0, 1]; data-driven (0.33.0).
+    .{ .name = "text-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
     // "Defaults to \"#000000\""; data-driven (0.33.0).
     .{ .name = "text-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = true },
     // "Defaults to \"rgba(0, 0, 0, 0)\""; data-driven (0.33.0).

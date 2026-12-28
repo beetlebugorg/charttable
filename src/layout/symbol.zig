@@ -81,7 +81,12 @@ pub const Box = struct {
     y0: f32,
     x1: f32,
     y1: f32,
+    /// Spec "cooperative": two boxes that are both not firm may overlap.
+    firm: bool = true,
 };
+
+/// Spec icon-overlap and text-overlap.
+pub const Overlap = enum { never, always, cooperative };
 
 fn rot(deg: f32, ox: f32, oy: f32) [2]f32 {
     if (deg == 0) return .{ ox, oy };
@@ -128,22 +133,60 @@ fn emitQuad(
     }
 }
 
-/// One icon: six quad vertices centered on the anchor (spec default
-/// icon-anchor center), scaled by icon-size / the sprite's pixel ratio.
-/// Returns the screen-space box for collision.
+/// Where the spec anchor is on a box of `w` by `h`: the place of the top left
+/// corner from the point.
+fn cornerOf(anchor: Anchor, w: f32, h: f32) [2]f32 {
+    return .{
+        switch (anchor) {
+            .left, .top_left, .bottom_left => 0,
+            .right, .top_right, .bottom_right => -w,
+            else => -w * 0.5,
+        },
+        switch (anchor) {
+            .top, .top_left, .top_right => 0,
+            .bottom, .bottom_left, .bottom_right => -h,
+            else => -h * 0.5,
+        },
+    };
+}
+
+pub const IconPlace = struct {
+    anchor: Anchor = .center,
+    /// Spec icon-offset, in px of the image: icon-size scales it.
+    offset: [2]f32 = .{ 0, 0 },
+};
+
+/// One icon: six quad vertices at the anchor, scaled by icon-size / the
+/// sprite's pixel ratio. The rotation is around the point, and it takes the
+/// offset along. Returns the screen-space box for collision.
 pub fn layoutIcon(
     gpa: std.mem.Allocator,
     icon: sprites.Icon,
     size_mult: f32,
+    place: IconPlace,
     common: Common,
     quads: *std.ArrayList(types.Quad),
 ) !Box {
     const w = @as(f32, @floatFromInt(icon.w)) / icon.pixel_ratio * size_mult;
     const h = @as(f32, @floatFromInt(icon.h)) / icon.pixel_ratio * size_mult;
-    const x0 = -w * 0.5;
-    const y0 = -h * 0.5;
+    const corner = cornerOf(place.anchor, w, h);
+    const x0 = corner[0] + place.offset[0] * size_mult;
+    const y0 = corner[1] + place.offset[1] * size_mult;
     try emitQuad(gpa, quads, common, x0, y0, x0 + w, y0 + h, .{ icon.u0, icon.v0, icon.u1, icon.v1 }, 0);
-    return .{ .x0 = x0, .y0 = y0, .x1 = x0 + w, .y1 = y0 + h };
+    const box = Box{ .x0 = x0, .y0 = y0, .x1 = x0 + w, .y1 = y0 + h };
+    // A turned icon on its point keeps its upright box. One beside its point
+    // goes to another side, and the box goes with it.
+    const centered = place.anchor == .center and place.offset[0] == 0 and place.offset[1] == 0;
+    if (centered or common.rotate_deg == 0) return box;
+    var turned = Box{ .x0 = std.math.floatMax(f32), .y0 = std.math.floatMax(f32), .x1 = -std.math.floatMax(f32), .y1 = -std.math.floatMax(f32) };
+    for ([4][2]f32{ .{ box.x0, box.y0 }, .{ box.x1, box.y0 }, .{ box.x1, box.y1 }, .{ box.x0, box.y1 } }) |c| {
+        const o = rot(common.rotate_deg, c[0], c[1]);
+        turned.x0 = @min(turned.x0, o[0]);
+        turned.y0 = @min(turned.y0, o[1]);
+        turned.x1 = @max(turned.x1, o[0]);
+        turned.y1 = @max(turned.y1, o[1]);
+    }
+    return turned;
 }
 
 pub const TextOpts = struct {
@@ -669,7 +712,7 @@ pub const Collider = struct {
     /// `max_cells` of them.
     wide: std.ArrayList(Box) = .empty,
 
-    const Extents = struct { cx: f32, cy: f32, hx: f32, hy: f32 };
+    const Extents = struct { cx: f32, cy: f32, hx: f32, hy: f32, firm: bool };
 
     pub const PlaceResult = struct {
         placed: bool,
@@ -692,6 +735,7 @@ pub const Collider = struct {
     }
 
     fn overlaps(a: Box, b: Box) bool {
+        if (!a.firm and !b.firm) return false;
         return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1;
     }
 
@@ -725,6 +769,7 @@ pub const Collider = struct {
             const hx = (box.x1 - box.x0) * 0.5;
             const hy = (box.y1 - box.y0) * 0.5;
             for (self.recorded.items) |r| {
+                if (!box.firm and !r.firm) continue;
                 if (@abs(cx - r.cx) < hx + r.hx and @abs(cy - r.cy) < hy + r.hy) return false;
             }
             return true;
@@ -760,6 +805,7 @@ pub const Collider = struct {
             .cy = (box.y0 + box.y1) * 0.5,
             .hx = (box.x1 - box.x0) * 0.5,
             .hy = (box.y1 - box.y0) * 0.5,
+            .firm = box.firm,
         });
     }
 
@@ -866,7 +912,7 @@ test "icon quads: centered, scaled, rotated, map-aligned" {
     var quads: std.ArrayList(types.Quad) = .empty;
     defer quads.deinit(std.testing.allocator);
     const icon = sprites.Icon{ .u0 = 0, .v0 = 0, .u1 = 0.5, .v1 = 0.5, .w = 32, .h = 16, .pixel_ratio = 2 };
-    const box = try layoutIcon(std.testing.allocator, icon, 2.0, .{ .x = 0.5, .y = 0.5, .map_align = true }, &quads);
+    const box = try layoutIcon(std.testing.allocator, icon, 2.0, .{}, .{ .x = 0.5, .y = 0.5, .map_align = true }, &quads);
     try std.testing.expectEqual(@as(usize, 6), quads.items.len);
     // 32px/ratio2*size2 = 32 wide, 16 tall, centered
     try std.testing.expectApproxEqAbs(@as(f32, -16), box.x0, 1e-5);
@@ -876,7 +922,7 @@ test "icon quads: centered, scaled, rotated, map-aligned" {
     // rotation turns the offsets, not the anchor
     var rq: std.ArrayList(types.Quad) = .empty;
     defer rq.deinit(std.testing.allocator);
-    _ = try layoutIcon(std.testing.allocator, icon, 2.0, .{ .x = 0.5, .y = 0.5, .rotate_deg = 90 }, &rq);
+    _ = try layoutIcon(std.testing.allocator, icon, 2.0, .{}, .{ .x = 0.5, .y = 0.5, .rotate_deg = 90 }, &rq);
     try std.testing.expectApproxEqAbs(quads.items[0].ox, rq.items[0].oy, 1e-4);
     try std.testing.expectApproxEqAbs(quads.items[0].x, rq.items[0].x, 1e-6);
 }
