@@ -65,6 +65,8 @@ pub const ValueType = union(enum) {
     /// Pairs of an anchor and an offset (text-variable-anchor-offset):
     /// ["top", [0, 1], "left", [1, 0]].
     anchor_offsets,
+    /// One number, or two to four of them from the top around, as in CSS.
+    padding,
 };
 
 pub const Prop = struct {
@@ -101,6 +103,7 @@ const anchor_variants = [_][]const u8{
 const overlap_variants = [_][]const u8{ "never", "always", "cooperative" };
 
 const transform_variants = [_][]const u8{ "none", "uppercase", "lowercase" };
+const justify_variants = [_][]const u8{ "auto", "left", "center", "right" };
 
 const zero_pair = [_]Value{ .{ .number = 0 }, .{ .number = 0 } };
 // "Defaults to ["Open Sans Regular","Arial Unicode MS Regular"]".
@@ -208,6 +211,10 @@ pub const symbol_props = [_]Prop{
     .{ .name = "icon-anchor", .scope = .layout, .value_type = .{ .enumeration = &anchor_variants }, .default = .{ .string = "center" }, .data_driven = true },
     // "Defaults to [0,0]", pixels times icon-size; data-driven (0.29.0).
     .{ .name = "icon-offset", .scope = .layout, .value_type = .{ .number_array = 2 }, .default = .{ .array = &zero_pair }, .data_driven = true },
+    // "Defaults to [2]", pixels; data-driven (2.2.0 as padding).
+    .{ .name = "icon-padding", .scope = .layout, .value_type = .padding, .default = .{ .number = 2 }, .data_driven = true },
+    // "Defaults to false". Not data-driven.
+    .{ .name = "icon-optional", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
     // "Defaults to false". Not data-driven.
     .{ .name = "icon-ignore-placement", .scope = .layout, .value_type = .boolean, .default = .{ .boolean = false }, .data_driven = false },
     // "Defaults to \"auto\"". Not data-driven.
@@ -235,6 +242,11 @@ pub const symbol_props = [_]Prop{
     .{ .name = "text-variable-anchor-offset", .scope = .layout, .value_type = .anchor_offsets, .default = .null, .data_driven = true },
     // "Defaults to 0", ems; data-driven (0.40.0).
     .{ .name = "text-letter-spacing", .scope = .layout, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    // "Defaults to \"center\""; data-driven (0.39.0). A style that does not
+    // set it gets "auto" here: the lines begin at the side of the anchor.
+    .{ .name = "text-justify", .scope = .layout, .value_type = .{ .enumeration = &justify_variants }, .default = .{ .string = "auto" }, .data_driven = true },
+    // "Defaults to 1.2", ems. Not data-driven.
+    .{ .name = "text-line-height", .scope = .layout, .value_type = .number, .default = .{ .number = 1.2 }, .data_driven = false },
     // "Defaults to \"none\""; data-driven (0.33.0).
     .{ .name = "text-transform", .scope = .layout, .value_type = .{ .enumeration = &transform_variants }, .default = .{ .string = "none" }, .data_driven = true },
     // "Defaults to 2", pixels, range [0, ∞). Not data-driven. A style that
@@ -353,6 +365,17 @@ pub fn coerce(vt: ValueType, v: Value) ?Value {
                 } else if (coerce(.{ .number_array = 2 }, item) == null) return null;
             }
             return v;
+        },
+        .padding => switch (v) {
+            .number => return v,
+            .array => |items| {
+                if (items.len == 0 or items.len > 4) return null;
+                for (items) |item| {
+                    if (item != .number) return null;
+                }
+                return v;
+            },
+            else => {},
         },
         .string_array => if (v == .array) {
             for (v.array) |item| {

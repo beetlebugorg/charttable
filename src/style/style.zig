@@ -391,7 +391,8 @@ fn expectedType(prop: *const properties.Prop) ?@import("typecheck.zig").Type {
         .formatted => tc.Type.formatted,
         .enumeration => tc.Type.string,
         .number_array => |len| .{ .array = .{ .item = .number, .len = if (len) |l| l else null } },
-        .anchor_offsets => .{ .array = .{ .item = .value, .len = null } },
+        .anchor_offsets => tc.Type.anchor_offsets,
+        .padding => tc.Type.padding,
         .string_array => .{ .array = .{ .item = .string, .len = null } },
     };
 }

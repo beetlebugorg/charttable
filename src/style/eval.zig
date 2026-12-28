@@ -1558,7 +1558,14 @@ fn lerpValue(a: std.mem.Allocator, va: Value, vb: Value, t: f64, budget: *usize)
             if (items_a.len != items_b.len) return error.Eval;
             try spendOf(budget, items_a.len);
             const out = try a.alloc(Value, items_a.len);
-            for (items_a, items_b, 0..) |ia, ib, i| out[i] = try lerpValue(a, ia, ib, t, budget);
+            for (items_a, items_b, 0..) |ia, ib, i| {
+                // A word in a list is the anchor of a place. It has no middle,
+                // so both ends must have the same one.
+                if (ia == .string and colors.parse(ia.string) == null) {
+                    if (ib != .string or !std.mem.eql(u8, ia.string, ib.string)) return error.Eval;
+                    out[i] = ia;
+                } else out[i] = try lerpValue(a, ia, ib, t, budget);
+            }
             return .{ .array = out };
         },
         else => return error.Eval,

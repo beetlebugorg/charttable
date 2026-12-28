@@ -10,6 +10,7 @@ const glyphs = @import("symbol/glyphs.zig");
 const coord = @import("source/coord.zig");
 const types = @import("scene/types.zig");
 const png = @import("util/png.zig");
+const symbol = @import("layout/symbol.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -87,6 +88,8 @@ fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
     return drawKind(a, "symbol", body, marks);
 }
 
+/// Draws `marks` with a layer of the type `kind`. For "way" it is a symbol
+/// layer, and each mark a line with a corner.
 fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []const Mark) !Drawn {
     const px = try a.alloc(u8, 16 * 8 * 4);
     @memset(px, 255);
@@ -100,14 +103,15 @@ fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []c
 
     const values = try a.alloc(mvt.Value, marks.len);
     const features = try a.alloc(mvt.Feature, marks.len);
-    const line = std.mem.eql(u8, kind, "line");
+    const way = std.mem.eql(u8, kind, "way");
+    const line = way or std.mem.eql(u8, kind, "line");
     for (marks, 0..) |m, i| {
         values[i] = .{ .string = m.kind };
         // A line goes 800 units to the east from its mark: 100 px.
-        const pts = [_]mvt.Point{ .{ .x = m.x, .y = m.y }, .{ .x = m.x + 800, .y = m.y } };
+        const pts = [_]mvt.Point{ .{ .x = m.x, .y = m.y }, .{ .x = m.x + 800, .y = m.y }, .{ .x = m.x + 800, .y = m.y + 400 } };
         features[i] = .{
             .geom_type = if (line) .linestring else .point,
-            .parts = try a.dupe([]const mvt.Point, &.{try a.dupe(mvt.Point, pts[0..if (line) 2 else 1])}),
+            .parts = try a.dupe([]const mvt.Point, &.{try a.dupe(mvt.Point, pts[0..if (way) 3 else if (line) 2 else 1])}),
             .tags = try a.dupe(u32, &.{ 0, @intCast(i) }),
         };
     }
@@ -121,7 +125,7 @@ fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []c
         \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
         \\ "layers": [{"id": "l", "source": "s", "source-layer": "marks", "type": "
         ,
-        kind,
+        if (way) "symbol" else kind,
         "\", ",
         body,
         "}]}",
@@ -228,10 +232,11 @@ test "a line of a formatted name is as high as its largest part" {
         \\"layout": {"text-field": ["format", "4", {}, "\n", {}, "8", {"font-scale": 0.5}],
         \\           "text-size": 20, "text-anchor": "top"}
     , &one);
-    // The second line has the small digit alone: 1.2 of 10 px under the first.
+    // The second line has the small digit alone. The lines are 24 px and 12 px
+    // high, with the digits in their middle: 18 px less half of 7.2 px apart.
     const border = 3.0 * 20.0 / 24.0;
     const first = edges(d.letters(), 0).y1 - border;
-    try expectApprox(@as(f32, 12), edges(d.letters(), 1).y1 - border * 0.5 - first, 1e-3);
+    try expectApprox(@as(f32, 14.4), edges(d.letters(), 1).y1 - border * 0.5 - first, 1e-3);
 }
 
 test "a style learns that an image inside a formatted name does not draw" {
@@ -350,10 +355,24 @@ test "two signs of one point that stand apart both draw" {
 
     // One stands above the point and one is turned to its right.
     const d = try draw(a,
-        \\"layout": {"icon-image": ["get", "kind"], "icon-anchor": "bottom", "icon-offset": [0, -5],
+        \\"layout": {"icon-image": ["get", "kind"], "icon-anchor": "bottom", "icon-offset": [0, -5], "icon-padding": 0,
         \\           "icon-rotate": ["match", ["get", "kind"], "cone", 90, 0]}
     , &both);
     try expectEqual(@as(usize, 12), d.signs().len);
+}
+
+test "a sign stands in the middle of a line that turns" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const d = try drawKind(arena.allocator(), "way",
+        \\"layout": {"symbol-placement": "line-center", "icon-image": "can"}
+    , &one);
+    try expectEqual(@as(usize, 6), d.signs().len);
+    // A name has letters that would bend there, so it does not draw.
+    const name = try drawKind(arena.allocator(), "way",
+        \\"layout": {"symbol-placement": "line-center", "text-field": "4"}
+    , &one);
+    try expectEqual(@as(usize, 0), name.letters().len);
 }
 
 test "signs and names take their opacity" {
@@ -415,6 +434,105 @@ test "a name goes to the first free side of its point" {
     // One em is 24 px, and the cell of a letter begins 3 px before its ink.
     try expectApprox(@as(f32, 21), edges(o.letters(), 0).x0, 1e-3);
     try expectApprox(@as(f32, -48 - 30 - 3), edges(o.letters(), 2).x0, 1e-3);
+}
+
+test "the places of a name change with the zoom" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"text-field": "4", "text-size": 24, "text-variable-anchor-offset":
+        \\  ["interpolate", ["linear"], ["zoom"], 0, ["literal", ["left", [0, 0], "right", [0, 0]]],
+        \\                                      20, ["literal", ["left", [5, 0], "right", [-5, 0]]]]}
+    , &one);
+    try expectApprox(@as(f32, @floatCast(10.0 / 20.0 * 5 * 24 - 3)), edges(d.letters(), 0).x0, 1e-3);
+    // Two ends with other places have no middle, so the name stays on its point.
+    const other = try draw(a,
+        \\"layout": {"text-field": "4", "text-size": 24, "text-variable-anchor-offset":
+        \\  ["interpolate", ["linear"], ["zoom"], 0, ["literal", ["left", [0, 0]]], 20, ["literal", ["top", [5, 0]]]]}
+    , &one);
+    try expectApprox(@as(f32, 0), edges(other.letters(), 0).x0 + edges(other.letters(), 0).x1 + 3, 1e-3);
+}
+
+test "a name has the size of the style, whatever size its sheet has" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ink = try a.alloc(u8, 32 * 32 * 4);
+    @memset(ink, 255);
+    // One digit as wide as the em and as high, at 32 px for the em.
+    var atlas = try glyphs.GlyphAtlas.init(a, glyphs.default_width);
+    _ = try atlas.addSdfSheet(
+        \\{"em_px": 32, "glyphs": {"52": [0, 0, 1, 1, 0, -1, 1, 1, 1]}}
+    , ink, 32, 32);
+    for ([_]?f32{ null, 24 }, [_]f32{ 40, 40.0 * 32.0 / 24.0 }) |letter_em, want| {
+        var quads: std.ArrayList(types.Quad) = .empty;
+        const box = (try symbol.layoutText(a, "44", &atlas, .{ .size_px = 40, .anchor = .left, .letter_em = letter_em }, .{ .x = 0, .y = 0 }, &quads, null)).?;
+        try expectApprox(want * 2, box.x1 - box.x0, 1e-3);
+        try expectApprox(want, edges(quads.items, 0).x1 - edges(quads.items, 0).x0, 1e-3);
+    }
+}
+
+test "a thin space that the letters do not have stays thin" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const thin = try draw(a,
+        \\"layout": {"text-field": "4\u200a8", "text-size": 24, "text-anchor": "left"}
+    , &one);
+    // The digit moves the pen by 15 px, and the space by a tenth of 24 px.
+    try expectApprox(@as(f32, 15 + 2.4), edges(thin.letters(), 1).x0 - edges(thin.letters(), 0).x0, 1e-3);
+    try expectEqual(@as(usize, 0), thin.built.missing_glyphs.len);
+}
+
+test "text-justify and text-line-height put the lines of a name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { layout: []const u8, second: f32 };
+    // Two digits over one: 30 px and 15 px wide.
+    for ([_]Case{
+        .{ .layout = "\"text-anchor\": \"left\"", .second = 0 },
+        .{ .layout = "\"text-anchor\": \"left\", \"text-justify\": \"center\"", .second = 7.5 },
+        .{ .layout = "\"text-anchor\": \"left\", \"text-justify\": \"right\"", .second = 15 },
+        .{ .layout = "\"text-anchor\": \"right\", \"text-justify\": \"left\"", .second = 0 },
+        .{ .layout = "\"text-justify\": \"auto\"", .second = 7.5 },
+    }) |c| {
+        const body = try std.mem.concat(a, u8, &.{ "\"layout\": {\"text-field\": \"48\\n4\", \"text-size\": 24, \"text-line-height\": 2.5, ", c.layout, "}" });
+        const d = try draw(a, body, &one);
+        try expectApprox(c.second, edges(d.letters(), 2).x0 - edges(d.letters(), 0).x0, 1e-3);
+        try expectApprox(@as(f32, 60), edges(d.letters(), 2).y0 - edges(d.letters(), 0).y0, 1e-3);
+    }
+}
+
+test "icon-padding keeps signs apart, and icon-optional keeps a name with no sign" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The signs are 8 px wide, and 10 px stand between their points.
+    const row = [_]Mark{ .{ .x = 1000, .y = 1000 }, .{ .x = 1080, .y = 1000 } };
+    const Case = struct { padding: []const u8, signs: usize };
+    for ([_]Case{
+        .{ .padding = "", .signs = 1 },
+        .{ .padding = ", \"icon-padding\": 0", .signs = 2 },
+        .{ .padding = ", \"icon-padding\": [30, 0.5]", .signs = 2 },
+        .{ .padding = ", \"icon-padding\": [0, 3, 0, 0]", .signs = 1 },
+    }) |c| {
+        const d = try draw(a, try std.mem.concat(a, u8, &.{ "\"layout\": {\"icon-image\": \"can\"", c.padding, "}" }), &row);
+        try expectEqual(c.signs * 6, d.signs().len);
+    }
+    const with = try draw(a,
+        \\"layout": {"icon-image": "can", "text-field": "4", "text-overlap": "always"}
+    , &row);
+    try expectEqual(@as(usize, 6), with.signs().len);
+    try expectEqual(@as(usize, 6), with.letters().len);
+    const alone = try draw(a,
+        \\"layout": {"icon-image": "can", "icon-optional": true, "text-field": "4", "text-overlap": "always"}
+    , &row);
+    try expectEqual(@as(usize, 6), alone.signs().len);
+    try expectEqual(@as(usize, 12), alone.letters().len);
 }
 
 test "text-padding keeps the next name further away" {

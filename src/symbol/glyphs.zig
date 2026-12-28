@@ -51,7 +51,11 @@ pub const Glyph = struct {
     left: i32, // ink box left edge relative to the pen, px (sint32!)
     top: i32, // ink box top relative to the baseline, px, y-up (sint32!)
     advance: u32, // pen advance, px
+    em: f32 = fontnik_em_px, // px of one em in the sheet of this glyph
 };
+
+/// fontnik makes its glyphs at this size.
+pub const fontnik_em_px: f32 = 24;
 
 pub const Fontstack = struct {
     name: []const u8 = "",
@@ -227,6 +231,7 @@ pub const GlyphMetrics = struct {
     left: f32, // unpadded ink-box metrics, px
     top: f32,
     advance: f32,
+    em: f32, // px of one em in these numbers
 };
 
 pub const default_width: u32 = 1024;
@@ -254,6 +259,7 @@ pub const GlyphAtlas = struct {
         left: i32,
         top: i32,
         advance: u32,
+        em: f32,
     };
 
     pub fn init(alloc: Allocator, width: u32) Error!GlyphAtlas {
@@ -385,6 +391,7 @@ pub const GlyphAtlas = struct {
                     .left = 0,
                     .top = 0,
                     .advance = advance,
+                    .em = @floatCast(em_px),
                 });
                 added += 1;
                 continue;
@@ -416,6 +423,7 @@ pub const GlyphAtlas = struct {
                 .left = left,
                 .top = top,
                 .advance = advance,
+                .em = @floatCast(em_px),
             });
             added += 1;
         }
@@ -439,6 +447,7 @@ pub const GlyphAtlas = struct {
             .left = @floatFromInt(s.left),
             .top = @floatFromInt(s.top),
             .advance = @floatFromInt(s.advance),
+            .em = s.em,
         };
     }
 
@@ -458,7 +467,7 @@ pub const GlyphAtlas = struct {
 
     fn pack(self: *GlyphAtlas, g: Glyph) Error!Slot {
         if (g.bitmap.len == 0) // metrics-only: no cell
-            return .{ .x = 0, .y = 0, .w = 0, .h = 0, .left = g.left, .top = g.top, .advance = g.advance };
+            return .{ .x = 0, .y = 0, .w = 0, .h = 0, .left = g.left, .top = g.top, .advance = g.advance, .em = g.em };
 
         const w = g.width + 2 * buffer_px;
         const h = g.height + 2 * buffer_px;
@@ -480,7 +489,7 @@ pub const GlyphAtlas = struct {
         }
         self.pen_x += w + pad;
         self.row_h = @max(self.row_h, h);
-        return .{ .x = x, .y = y, .w = w, .h = h, .left = g.left, .top = g.top, .advance = g.advance };
+        return .{ .x = x, .y = y, .w = w, .h = h, .left = g.left, .top = g.top, .advance = g.advance, .em = g.em };
     }
 
     fn grow(self: *GlyphAtlas, need: u32) Error!void {

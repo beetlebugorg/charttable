@@ -337,6 +337,10 @@ pub const QuadFade = struct {
 pub const Assets = struct {
     sprite: ?*const sprites.Sprite = null,
     glyph_atlas: ?*const glyphs.GlyphAtlas = null,
+    /// The px that count as one em in the sheet of letters. Null takes the
+    /// number that each letter has, so a text has the size of the style. Set
+    /// this only for a style that was made for another size.
+    letter_em: ?f32 = null,
 };
 
 /// Adapter: an MVT feature seen through the evaluator's Feature interface.
@@ -917,7 +921,8 @@ pub fn buildSceneWithRasters(
             sym = .{
                 .placement = placement,
                 .spacing_px = asNum(evalProp(arena, resolveProp(sl, "symbol-spacing").?, &ctx, .{ .number = 250 }, &out.eval_errors), 250),
-                .max_angle_deg = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-max-angle").?, &ctx, .{ .number = 45 }, &out.eval_errors), 45)),
+                // The angle is for letters. A sign alone has none.
+                .max_angle_deg = if (sl.get("text-field") == null) 0 else @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-max-angle").?, &ctx, .{ .number = 45 }, &out.eval_errors), 45)),
                 .icon_map_align = mapAligned(sl, "icon-rotation-alignment", placement, arena, &ctx, &out.eval_errors),
                 .text_map_align = mapAligned(sl, "text-rotation-alignment", placement, arena, &ctx, &out.eval_errors),
                 .icon_overlap = overlapOf(sl, "icon-overlap", arena, &ctx, &out.eval_errors) orelse
@@ -926,6 +931,8 @@ pub fn buildSceneWithRasters(
                 .ignore_placement = boolProp(sl, "icon-ignore-placement", arena, &ctx, &out.eval_errors),
                 .text_overlap = overlapOf(sl, "text-overlap", arena, &ctx, &out.eval_errors) orelse
                     if (boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
+                .icon_optional = boolProp(sl, "icon-optional", arena, &ctx, &out.eval_errors),
+                .line_height_em = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-line-height").?, &ctx, .{ .number = 1.2 }, &out.eval_errors), 1.2), 0, 100)),
                 .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .{ .number = 0 }, &out.eval_errors), 0), 0, 1000)),
                 .halo = null,
             };
@@ -1759,6 +1766,10 @@ const SymbolLayer = struct {
     icon_overlap: symbol.Overlap,
     ignore_placement: bool,
     text_overlap: symbol.Overlap,
+    /// Spec icon-optional: a name stays when its sign has no room.
+    icon_optional: bool,
+    /// Spec text-line-height, ems.
+    line_height_em: f32,
     /// Spec text-padding, px around the box of a label.
     text_padding: f32,
     /// The style's text-halo-color, or null to keep the scene background.
@@ -1836,12 +1847,14 @@ const SymbolProps = struct {
     icon_image: styles.PropValue,
     icon_offset: styles.PropValue,
     icon_opacity: styles.PropValue,
+    icon_padding: styles.PropValue,
     icon_rotate: styles.PropValue,
     icon_size: styles.PropValue,
     text_anchor: styles.PropValue,
     text_color: styles.PropValue,
     text_field: styles.PropValue,
     text_halo_width: styles.PropValue,
+    text_justify: styles.PropValue,
     text_letter_spacing: styles.PropValue,
     text_max_width: styles.PropValue,
     text_offset: styles.PropValue,
@@ -1971,11 +1984,18 @@ fn layoutSymbolFeature(
             const alpha = opacityOf(props.icon_opacity, arena, ctx, errors);
             var box = try symbol.layoutIcon(arena, icon, size, place, common, quads);
             box.firm = sc.sym.icon_overlap == .never;
+            const room = paddingOf(evalProp(arena, props.icon_padding, ctx, .{ .number = 2 }, errors));
+            box.y0 -= room[0];
+            box.x1 += room[1];
+            box.y1 += room[2];
+            box.x0 -= room[3];
             const ibox = scaledBox(box, px, py, sc.size_scale);
             const placed = try collider.place(ibox, sc.sym.icon_overlap == .always, true);
             if (placed and !ignore_placement) icon_box = ibox;
             if (!placed) {
                 quads.shrinkRetainingCapacity(quads.items.len - 6);
+                // A name with no sign reads as the name of another one.
+                if (!sc.sym.icon_optional) continue;
             } else {
                 try quad_paint.ensureUnusedCapacity(arena, 6);
                 for (0..6) |_| quad_paint.appendAssumeCapacity(.{ .color = .{ 255, 255, 255, alpha } });
@@ -1994,7 +2014,9 @@ fn layoutSymbolFeature(
                 text = own;
             }
             const size: f32 = @floatCast(asNum(evalProp(arena, props.text_size, ctx, .{ .number = 16 }, errors), 16));
-            var topts = symbol.TextOpts{ .size_px = size };
+            var topts = symbol.TextOpts{ .size_px = size, .letter_em = assets.letter_em, .line_height_em = sc.sym.line_height_em };
+            const justify = evalProp(arena, props.text_justify, ctx, .null, errors);
+            if (justify == .string) topts.justify = std.meta.stringToEnum(symbol.Justify, justify.string) orelse .auto;
             topts.max_width_em = @floatCast(asNum(evalProp(arena, props.text_max_width, ctx, .{ .number = 10 }, errors), 10));
             // text-halo-width is px; the SDF field measures distance in em-24
             // px at 1/8 per px (fontnik's radius-8, cutoff-0.25 encoding), so
@@ -2168,6 +2190,17 @@ fn overlapOf(sl: *const styles.Layer, name: []const u8, arena: std.mem.Allocator
     const v = evalProp(arena, resolveProp(sl, name) orelse return null, ctx, .null, errors);
     if (v != .string) return null;
     return std.meta.stringToEnum(symbol.Overlap, v.string);
+}
+
+/// The room around a sign, px: top, right, bottom, left.
+fn paddingOf(v: Value) [4]f32 {
+    var n: [4]f32 = @splat(0);
+    const items: []const Value = if (v == .array) v.array else &.{v};
+    if (items.len == 0) return n;
+    for (&n, [4][4]usize{ .{ 0, 0, 0, 0 }, .{ 0, 1, 1, 1 }, .{ 0, 0, 2, 2 }, .{ 0, 1, 1, 3 } }) |*side, from| {
+        side.* = @floatCast(std.math.clamp(asNum(items[from[@min(items.len, 4) - 1]], 0), 0, 1000));
+    }
+    return n;
 }
 
 /// Two numbers, such as an offset.

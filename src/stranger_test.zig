@@ -388,6 +388,13 @@ const seed_style =
     \\              ["<", ["distance", {"type": "MultiPoint", "coordinates": [[0, 0], [1, 1]]}], 5]],
     \\   "layout": {"symbol-placement": "line", "text-field": ["format", ["get", "t"], {}, "a", {"font-scale": 0.5, "vertical-align": "top", "text-color": "red"}],
     \\              "symbol-spacing": 100}},
+    \\  {"id": "k", "type": "symbol", "source": "s", "source-layer": "x",
+    \\   "layout": {"icon-image": "a", "icon-padding": [1, 2, 3, 4], "icon-optional": true, "text-field": "A\u200a\u2088\nA",
+    \\              "text-justify": "right", "text-line-height": 1.5, "text-variable-anchor-offset":
+    \\              ["interpolate", ["linear"], ["zoom"], 0, ["literal", ["left", [0, 1]]], 20, ["literal", ["left", [2, 1]]]]}},
+    \\  {"id": "m", "type": "circle", "source": "s", "source-layer": "x",
+    \\   "paint": {"circle-radius": ["get", "n"], "circle-color": "red", "circle-stroke-width": 2, "circle-stroke-color": "blue"}},
+    \\  {"id": "n", "type": "line", "source": "s", "source-layer": "x", "paint": {"line-pattern": "a", "line-width": ["get", "n"]}},
     \\  {"id": "h", "type": "hillshade", "source": "r"},
     \\  {"id": "e", "type": "color-relief", "source": "r",
     \\   "paint": {"color-relief-color": ["interpolate", ["linear"], ["elevation"], 0, "blue", 100, "white"]}}

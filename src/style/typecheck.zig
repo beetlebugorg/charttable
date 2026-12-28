@@ -36,6 +36,8 @@ pub const Type = union(enum) {
     padding,
     number_array,
     color_array,
+    /// The places of a name: an anchor and its offset in turn.
+    anchor_offsets,
     /// The type of a literal `null`.
     null_t,
     /// ["error", ...]: bottom-ish — matches every expectation (the
@@ -104,6 +106,7 @@ pub const Type = union(enum) {
             .formatted => return actual == .formatted or actual == .string,
             .resolved_image => return actual == .resolved_image or actual == .string,
             .projection => return actual == .projection or actual == .string or actual == .array,
+            .anchor_offsets => return actual == .anchor_offsets or actual == .array,
             .padding => return actual == .padding or actual == .number or actual == .array,
             .number_array => return actual == .number_array or actual == .number or actual == .array,
             .color_array => return actual == .color_array or actual == .color or
@@ -118,7 +121,7 @@ pub const Type = union(enum) {
     /// linear-number-array accept projections and aggregates).
     pub fn interpolatable(t: Type) bool {
         return switch (t) {
-            .number, .color, .projection, .padding, .number_array, .color_array => true,
+            .number, .color, .projection, .padding, .number_array, .color_array, .anchor_offsets => true,
             .array => |a| a.item == .number and a.len != null,
             else => false,
         };
@@ -206,6 +209,7 @@ pub const Type = union(enum) {
             .padding => "padding",
             .number_array => "numberArray",
             .color_array => "colorArray",
+            .anchor_offsets => "variableAnchorOffsetCollection",
             .null_t => "null",
             .err => "error",
             .array => |arr| blk: {

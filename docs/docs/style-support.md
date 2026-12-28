@@ -154,7 +154,9 @@ To draw an outline, add a `line` layer on the same source layer.
 | `icon-anchor`, `icon-offset` | Yes | Yes |
 | `icon-opacity` | Yes | Yes |
 | `icon-rotation-alignment` | Yes | No |
-| `icon-optional`, `icon-padding`, `icon-keep-upright`, `icon-pitch-alignment`, `icon-text-fit`, `icon-text-fit-padding` | Skipped | |
+| `icon-padding` | Yes, with one to four numbers. | Yes |
+| `icon-optional` | Yes. Without it, a label goes when its icon has no space. | No |
+| `icon-keep-upright`, `icon-pitch-alignment`, `icon-text-fit`, `icon-text-fit-padding` | Skipped | |
 | `icon-color`, `icon-halo-blur`, `icon-halo-color`, `icon-halo-width`, `icon-translate`, `icon-translate-anchor` | Skipped. An icon has the colors of its image. | |
 
 ### Symbol: text
@@ -167,6 +169,8 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-variable-anchor` | Yes. The label takes the first anchor where it is free. | No |
 | `text-variable-anchor-offset`, `text-radial-offset` | Yes | Yes |
 | `text-letter-spacing` | Yes | Yes |
+| `text-line-height` | Yes | No |
+| `text-justify` | Yes. While it is not set, it is `auto`: the lines begin at the side of the anchor. | Yes |
 | `text-transform` | Yes, for Latin, Greek, and Cyrillic letters. | Yes |
 | `text-padding` | Yes. While it is not set, a label has no space around it. | No |
 | `text-halo-width` | Yes | Yes |
@@ -175,10 +179,11 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-overlap` | Yes. While it is not set, `text-allow-overlap` holds. | No |
 | `text-opacity` | Yes | Yes |
 | `text-rotation-alignment` | Yes | No |
-| `text-max-angle` | Yes, on a line. It also applies to the icons of the layer. | No |
+| `text-max-angle` | Yes, on a line. In a layer with labels it also applies to the icons. | No |
 | `text-font` | No effect. A map has one set of glyphs. | |
-| `text-halo-blur`, `text-optional` | No effect | |
-| `text-ignore-placement`, `text-justify`, `text-keep-upright`, `text-line-height`, `text-pitch-alignment`, `text-rotate`, `text-writing-mode` | Skipped | |
+| `text-halo-blur` | No effect | |
+| `text-optional` | No effect. An icon always stays when its label has no space. | |
+| `text-ignore-placement`, `text-keep-upright`, `text-pitch-alignment`, `text-rotate`, `text-writing-mode` | Skipped | |
 | `text-translate`, `text-translate-anchor` | Skipped | |
 
 These rules of the text differ from the spec, and give no diagnostic:
