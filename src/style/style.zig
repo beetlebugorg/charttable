@@ -387,7 +387,8 @@ fn expectedType(prop: *const properties.Prop) ?@import("typecheck.zig").Type {
         .number => tc.Type.number,
         .color => tc.Type.color,
         .boolean => tc.Type.boolean,
-        .string => tc.Type.string,
+        .image => tc.Type.resolved_image,
+        .formatted => tc.Type.formatted,
         .enumeration => tc.Type.string,
         .number_array => |len| .{ .array = .{ .item = .number, .len = if (len) |l| l else null } },
         .string_array => .{ .array = .{ .item = .string, .len = null } },
@@ -406,6 +407,10 @@ fn parsePropValue(p: *P, prop: *const properties.Prop, layer_id: []const u8, j: 
                 return null;
             },
         };
+        // The text of a label draws, and an image between its parts does not.
+        if (prop.value_type == .formatted and exprs.hasImage(parsed.root)) {
+            try p.diag(layer_id, prop.name, "an image inside a format expression does not draw — only its text does", .{});
+        }
         // A dependency-free expression folds all the way down at parse
         // (expr.zig): to every later stage it IS a constant, so type-check
         // it like one (["literal",[4,3]] lands here).

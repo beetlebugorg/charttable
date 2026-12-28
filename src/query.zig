@@ -277,7 +277,14 @@ fn evalProperty(a: Allocator, sl: *const styles.Layer, name: []const u8, ctx: *e
             else => v,
         };
     }
-    // text-field is a formatted string; a number field resolves to its text.
+    // An image is its name, and a formatted text its letters.
+    if (prop != null and prop.?.value_type == .image) {
+        v = if (eval_mod.imageName(v)) |n| .{ .string = n } else .null;
+    }
+    if (prop != null and prop.?.value_type == .formatted and v == .object) {
+        v = if (eval_mod.plainText(a, v) catch null) |t| .{ .string = t } else .null;
+    }
+    // A number of text-field resolves to its text.
     if (std.mem.eql(u8, name, "text-field") and v == .number) {
         v = .{ .string = std.fmt.allocPrint(a, "{d}", .{v.number}) catch return .null };
     }

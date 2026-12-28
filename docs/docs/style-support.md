@@ -148,7 +148,7 @@ To draw an outline, add a `line` layer on the same source layer.
 
 | Property | Support | Feature |
 |---|---|---|
-| `text-field` | Yes, for a string. See the notes below. | Yes |
+| `text-field` | Yes, for a string or a `format` expression. See the notes below. | Yes |
 | `text-size`, `text-color` | Yes | Yes |
 | `text-anchor`, `text-offset`, `text-max-width` | Yes | Yes |
 | `text-halo-width` | Yes | Yes |
@@ -195,7 +195,7 @@ The parser compares the types when it reads the style. An expression that it can
 | Data | `get`, `has`, `id`, `geometry-type` |
 | Decision | `case`, `match`, `coalesce`, `all`, `any`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Lookup | `at`, `in`, `index-of`, `length`, `slice` |
-| Types | `array`, `boolean`, `literal`, `number`, `object`, `string`, `to-boolean`, `to-color`, `to-number`, `to-string`, `typeof`, `number-format`, `collator` |
+| Types | `array`, `boolean`, `literal`, `number`, `object`, `string`, `to-boolean`, `to-color`, `to-number`, `to-string`, `typeof`, `number-format`, `collator`, `format`, `image` |
 | Curves | `interpolate` (`linear`, `exponential`, `cubic-bezier`), `interpolate-hcl`, `interpolate-lab`, `step` |
 | Camera | `zoom` |
 | Variables | `let`, `var` |
@@ -207,7 +207,7 @@ These operators do not work in a map, or have a limit:
 
 | Operator | What occurs |
 |---|---|
-| `format`, `image` | Skipped as the value of `text-field` or `icon-image`. Use a string. |
+| `format` | Works in `text-field`: `font-scale`, `text-color`, and `vertical-align` of each part. `text-font` has no effect. An `image` between the parts does not draw. |
 | `accumulated` | Skipped. |
 | `join` as the first operator of a property | Skipped. Write `["concat", ["join", ...]]`. |
 | `within`, `distance` | The parser reads them. The map gives them no geometry, so a filter with one of them removes each feature. |

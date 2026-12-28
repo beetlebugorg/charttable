@@ -1,0 +1,258 @@
+//! Signs and names of a style from outside, through the whole way of a scene:
+//! the JSON of the layer in, the vertices of the signs and letters out.
+
+const std = @import("std");
+const map = @import("map.zig");
+const mvt = @import("source/mvt.zig");
+const styles = @import("style/style.zig");
+const sprites = @import("symbol/sprite.zig");
+const glyphs = @import("symbol/glyphs.zig");
+const coord = @import("source/coord.zig");
+const types = @import("scene/types.zig");
+const png = @import("util/png.zig");
+
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectApprox = std.testing.expectApproxEqAbs;
+
+/// Two images of 8 by 8 points, side by side in the sheet: `can` and `cone`.
+/// They have a different place, so a vertex tells which one it draws.
+const sprite_json =
+    \\{"can": {"x": 0, "y": 0, "width": 8, "height": 8, "pixelRatio": 1},
+    \\ "cone": {"x": 8, "y": 0, "width": 8, "height": 8, "pixelRatio": 1}}
+;
+
+/// The digits 0 to 9 and "m". Each one has 12 by 18 points of ink at 24
+/// points for an em, stands on the baseline, and moves the pen by 15 points.
+const sheet_json = blk: {
+    var s: []const u8 = "{\"em_px\": 24, \"glyphs\": {";
+    for ("0123456789m", 0..) |c, i| {
+        s = s ++ (if (i == 0) "" else ", ") ++ std.fmt.comptimePrint("\"{d}\": [0, 0, 1, 1, 0, -0.75, 0.5, 0.75, 0.625]", .{c});
+    }
+    break :blk s ++ "}}";
+};
+
+const Mark = struct { x: i32, y: i32, kind: []const u8 = "" };
+
+const Drawn = struct {
+    built: map.Built,
+
+    fn signs(self: Drawn) []const types.Quad {
+        return self.of(.symbol);
+    }
+    fn letters(self: Drawn) []const types.Quad {
+        return self.of(.text);
+    }
+    fn of(self: Drawn, kind: anytype) []const types.Quad {
+        for (self.built.ranges) |r| {
+            if (r.kind == kind) return self.built.quads[r.first..][0..r.count];
+        }
+        return &.{};
+    }
+    fn letterColor(self: Drawn, i: usize) [4]u8 {
+        for (self.built.ranges) |r| {
+            if (r.kind == .text) return self.built.quad_paint[r.first + i * 6].color;
+        }
+        unreachable;
+    }
+};
+
+const Edges = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
+
+/// The box of the quad `i` around its point.
+fn edges(quads: []const types.Quad, i: usize) Edges {
+    var e = Edges{ .x0 = 1e9, .y0 = 1e9, .x1 = -1e9, .y1 = -1e9 };
+    for (quads[i * 6 ..][0..6]) |q| {
+        e.x0 = @min(e.x0, q.ox);
+        e.y0 = @min(e.y0, q.oy);
+        e.x1 = @max(e.x1, q.ox);
+        e.y1 = @max(e.y1, q.oy);
+    }
+    return e;
+}
+
+fn noteOf(a: std.mem.Allocator, layout: []const u8) ![]const styles.Diagnostic {
+    const json = try std.mem.concat(a, u8, &.{
+        \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
+        \\ "layers": [{"id": "l", "type": "symbol", "source": "s", "source-layer": "marks", "layout": {
+        ,
+        layout,
+        "}}]}",
+    });
+    return (try styles.parse(a, json)).diagnostics;
+}
+
+/// Draws the points `marks` with the layout and paint of `body`.
+fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
+    const px = try a.alloc(u8, 16 * 8 * 4);
+    @memset(px, 255);
+    const ink = try a.alloc(u8, 18 * 24 * 4);
+    @memset(ink, 255);
+    const sprite = try a.create(sprites.Sprite);
+    sprite.* = try sprites.Sprite.load(a, sprite_json, try png.encode(a, px, 16, 8));
+    const atlas = try a.create(glyphs.GlyphAtlas);
+    atlas.* = try glyphs.GlyphAtlas.init(a, glyphs.default_width);
+    try expectEqual(@as(usize, 11), try atlas.addSdfSheet(sheet_json, ink, 18, 24));
+
+    const values = try a.alloc(mvt.Value, marks.len);
+    const features = try a.alloc(mvt.Feature, marks.len);
+    for (marks, 0..) |m, i| {
+        values[i] = .{ .string = m.kind };
+        features[i] = .{
+            .geom_type = .point,
+            .parts = try a.dupe([]const mvt.Point, &.{try a.dupe(mvt.Point, &.{.{ .x = m.x, .y = m.y }})}),
+            .tags = try a.dupe(u32, &.{ 0, @intCast(i) }),
+        };
+    }
+    const tile = mvt.Tile{ .layers = try a.dupe(mvt.Layer, &.{.{
+        .name = "marks",
+        .keys = &.{"kind"},
+        .values = values,
+        .features = features,
+    }}) };
+    const json = try std.mem.concat(a, u8, &.{
+        \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
+        \\ "layers": [{"id": "l", "type": "symbol", "source": "s", "source-layer": "marks",
+        ,
+        body,
+        "}]}",
+    });
+    const style = try a.create(styles.Style);
+    style.* = try styles.parse(a, json);
+    for (style.diagnostics) |d| {
+        std.debug.print("note of the style: {s}: {s}\n", .{ d.property, d.message });
+        return error.StyleHasANote;
+    }
+    const id = coord.TileId{ .z = 10, .x = 300, .y = 400 };
+    const rect = id.worldRect();
+    return .{ .built = try map.buildScene(a, style, &.{.{ .id = id, .tile = &tile }}, .{
+        .zoom = 10,
+        .origin = .{ .x = rect.x0, .y = rect.y0 },
+    }, .{ .sprite = sprite, .glyph_atlas = atlas }) };
+}
+
+const one = [_]Mark{.{ .x = 1000, .y = 1000, .kind = "can" }};
+
+test "a sign draws the image that an expression names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"icon-image": ["image", ["get", "kind"]]}
+    , &.{ .{ .x = 1000, .y = 1000, .kind = "can" }, .{ .x = 3000, .y = 1000, .kind = "cone" } });
+    try expectEqual(@as(usize, 12), d.signs().len);
+    try expectEqual(@as(f32, 0), d.signs()[0].u);
+    try expectEqual(@as(f32, 0.5), d.signs()[6].u);
+
+    // In a branch, beside a plain name.
+    const b = try draw(a,
+        \\"layout": {"icon-image": ["match", ["get", "kind"], "can", ["image", "cone"], "can"]}
+    , &one);
+    try expectEqual(@as(f32, 0.5), b.signs()[0].u);
+}
+
+test "a sign takes the first image of a list that the sprite has" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"icon-image": ["coalesce", ["image", "none"], ["image", "cone"], ["image", "can"]]}
+    , &one);
+    try expectEqual(@as(usize, 6), d.signs().len);
+    try expectEqual(@as(f32, 0.5), d.signs()[0].u);
+
+    // With none of them at hand, the host learns the name of the first one.
+    const n = try draw(a,
+        \\"layout": {"icon-image": ["coalesce", ["image", "no"], ["image", "none"]]}
+    , &one);
+    try expectEqual(@as(usize, 0), n.signs().len);
+    try expectEqual(@as(usize, 1), n.built.missing_images.len);
+    try std.testing.expectEqualStrings("no", n.built.missing_images[0]);
+}
+
+test "a formatted name draws each part with its own size, height, and color" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const plain = try draw(a,
+        \\"layout": {"text-field": "48", "text-size": 20}
+    , &one);
+    const whole = try draw(a,
+        \\"layout": {"text-field": ["format", "4", "8"], "text-size": 20}
+    , &one);
+    try expectEqual(@as(usize, 12), plain.letters().len);
+    try std.testing.expectEqualSlices(types.Quad, plain.letters(), whole.letters());
+
+    const d = try draw(a,
+        \\"layout": {"text-field": ["format", "4", {}, "8", {"font-scale": 0.5, "text-color": "#ff0000"}],
+        \\           "text-size": 20, "text-anchor": "left"},
+        \\"paint": {"text-color": "#00ff00"}
+    , &one);
+    const big = edges(d.letters(), 0);
+    const small = edges(d.letters(), 1);
+    try expectApprox((big.y1 - big.y0) * 0.5, small.y1 - small.y0, 1e-3);
+    // The pen went on by the whole width of the first digit: 15 of 24 points, at 20 px.
+    // The cell of the letter has a border, and it is half as wide here.
+    const border = 3.0 * 20.0 / 24.0;
+    try expectApprox(@as(f32, 12.5), (small.x0 + border * 0.5) - (big.x0 + border), 1e-3);
+    // Both stand on one baseline.
+    try expectApprox(big.y1 - border, small.y1 - border * 0.5, 1e-3);
+    try expectEqual([4]u8{ 0, 255, 0, 255 }, d.letterColor(0));
+    try expectEqual([4]u8{ 255, 0, 0, 255 }, d.letterColor(1));
+
+    const top = try draw(a,
+        \\"layout": {"text-field": ["format", "4", {}, "8", {"font-scale": 0.5, "vertical-align": "top"}],
+        \\           "text-size": 20, "text-anchor": "left"}
+    , &one);
+    try expect(edges(top.letters(), 1).y1 < small.y1 - 6);
+}
+
+test "a line of a formatted name is as high as its largest part" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try draw(a,
+        \\"layout": {"text-field": ["format", "4", {}, "\n", {}, "8", {"font-scale": 0.5}],
+        \\           "text-size": 20, "text-anchor": "top"}
+    , &one);
+    // The second line has the small digit alone: 1.2 of 10 px under the first.
+    const border = 3.0 * 20.0 / 24.0;
+    const first = edges(d.letters(), 0).y1 - border;
+    try expectApprox(@as(f32, 12), edges(d.letters(), 1).y1 - border * 0.5 - first, 1e-3);
+}
+
+test "a style learns that an image inside a formatted name does not draw" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectEqual(@as(usize, 1), (try noteOf(a,
+        \\"text-field": ["format", "4", {}, ["image", "can"], {}]
+    )).len);
+    try expectEqual(@as(usize, 0), (try noteOf(a,
+        \\"text-field": ["format", "4", {}], "icon-image": ["image", "can"]
+    )).len);
+}
+
+test "an expression that names an image gives its name to a tap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const query = @import("query.zig");
+
+    var style = try styles.parse(a,
+        \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
+        \\ "layers": [{"id": "l", "type": "symbol", "source": "s", "source-layer": "marks", "layout":
+        \\  {"icon-image": ["coalesce", ["image", "can"], ["image", "cone"]], "text-field": ["format", "4", {}, "8", {"font-scale": 0.5}]}}]}
+    );
+    const tile = mvt.Tile{ .layers = &.{.{ .name = "marks", .features = &.{.{ .geom_type = .point, .parts = &.{&.{.{ .x = 2048, .y = 2048 }}} }} }} };
+    const id = coord.TileId{ .z = 0, .x = 0, .y = 0 };
+    const hits = try query.run(a, &style, &.{.{ .id = id, .tile = &tile, .source = "s" }}, 0, 0, 0, .{});
+    try expectEqual(@as(usize, 1), hits.len);
+    try std.testing.expectEqualStrings("can", hits[0].get("icon-image").?.string);
+    try std.testing.expectEqualStrings("48", hits[0].get("text-field").?.string);
+}

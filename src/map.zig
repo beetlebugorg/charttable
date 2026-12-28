@@ -663,11 +663,7 @@ fn asNum(v: Value, fallback: f64) f64 {
 }
 
 fn strProp(sl: *const styles.Layer, name: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) ?[]const u8 {
-    const v = evalProp(arena, resolveProp(sl, name) orelse return null, ctx, .null, errors);
-    return switch (v) {
-        .string => |s| s,
-        else => null,
-    };
+    return eval_mod.imageName(evalProp(arena, resolveProp(sl, name) orelse return null, ctx, .null, errors));
 }
 
 /// Spec symbol-placement.
@@ -826,7 +822,7 @@ pub fn buildSceneWithRasters(
     // centered build; a live Map passes its camera center here).
     const world_to_px = 512.0 * std.math.pow(f64, 2.0, view.zoom);
 
-    var ctx = eval_mod.Context{ .zoom = view.zoom };
+    var ctx = eval_mod.Context{ .zoom = view.zoom, .images = if (assets.sprite) |sp| spriteImages(sp) else null };
 
     const n_layers = style.layers.len;
     for (style.layers, 0..) |*sl, layer_i| {
@@ -1800,10 +1796,7 @@ fn layoutSymbolFeature(
         // ---- icon
         icon: {
             const nv = evalProp(arena, resolveProp(sl, "icon-image") orelse break :icon, ctx, .null, errors);
-            const name = switch (nv) {
-                .string => |n| n,
-                else => break :icon,
-            };
+            const name = eval_mod.imageName(nv) orelse break :icon;
             if (name.len == 0) break :icon;
             const icon = (if (assets.sprite) |sp| sp.lookup(name) else null) orelse {
                 try missing.put(arena, try arena.dupe(u8, name), {});
@@ -1828,10 +1821,7 @@ fn layoutSymbolFeature(
         // ---- text
         if (assets.glyph_atlas) |ga| text: {
             const tv = evalProp(arena, resolveProp(sl, "text-field") orelse break :text, ctx, .null, errors);
-            const text = switch (tv) {
-                .string => |t| t,
-                else => break :text,
-            };
+            const text = try eval_mod.plainText(arena, tv) orelse break :text;
             if (text.len == 0) break :text;
             const size: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-size").?, ctx, .{ .number = 16 }, errors), 16));
             var topts = symbol.TextOpts{ .size_px = size };
@@ -1859,6 +1849,15 @@ fn layoutSymbolFeature(
             var tcolor: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
             if (resolveProp(sl, "text-color")) |cpv| {
                 if (asColor(evalProp(arena, cpv, ctx, .null, errors))) |c| tcolor = c;
+            }
+            // The parts of a formatted text, and the color of each.
+            var runs: std.ArrayList(symbol.Run) = .empty;
+            var run_colors: std.ArrayList(?[4]u8) = .empty;
+            var glyph_runs: std.ArrayList(u32) = .empty;
+            if (eval_mod.formatSections(tv)) |sections| {
+                try formatRuns(arena, sections, &runs, &run_colors);
+                topts.runs = runs.items;
+                topts.glyph_runs = &glyph_runs;
             }
             var tcommon = common;
             tcommon.map_align = sc.sym.text_map_align;
@@ -1899,10 +1898,45 @@ fn layoutSymbolFeature(
                 const added = text_scratch.items.len - scratch_before;
                 const rgba = tcolor.rgba8();
                 try text_paint_scratch.ensureUnusedCapacity(arena, added);
-                for (0..added) |_| text_paint_scratch.appendAssumeCapacity(.{ .color = rgba });
+                for (0..added) |i| {
+                    const own = if (glyph_runs.items.len == 0) null else run_colors.items[glyph_runs.items[i / 6]];
+                    text_paint_scratch.appendAssumeCapacity(.{ .color = own orelse rgba });
+                }
             }
         }
     }
+}
+
+/// The parts of a ["format"] result as the layout takes them.
+fn formatRuns(
+    arena: std.mem.Allocator,
+    sections: []const Value,
+    runs: *std.ArrayList(symbol.Run),
+    colors: *std.ArrayList(?[4]u8),
+) error{OutOfMemory}!void {
+    var end: usize = 0;
+    for (sections) |s| {
+        const text = eval_mod.sectionField(s, "text");
+        if (text != .string or text.string.len == 0) continue;
+        end += text.string.len;
+        var run = symbol.Run{ .end = end };
+        const scale = eval_mod.sectionField(s, "scale");
+        if (scale == .number and scale.number > 0) run.scale = @floatCast(@min(scale.number, 100));
+        const va = eval_mod.sectionField(s, "verticalAlign");
+        if (va == .string) run.valign = std.meta.stringToEnum(symbol.Valign, va.string) orelse .bottom;
+        try runs.append(arena, run);
+        const c = asColor(eval_mod.sectionField(s, "textColor"));
+        try colors.append(arena, if (c) |x| x.rgba8() else null);
+    }
+}
+
+/// Asks a sprite for ["image"].
+fn spriteImages(sprite: *const sprites.Sprite) eval_mod.Images {
+    return .{ .ptr = sprite, .has_fn = struct {
+        fn has(p: *const anyopaque, name: []const u8) bool {
+            return @as(*const sprites.Sprite, @ptrCast(@alignCast(p))).lookup(name) != null;
+        }
+    }.has };
 }
 
 /// A symbol's screen box: authored offsets scaled the way the frame will

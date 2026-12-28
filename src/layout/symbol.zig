@@ -155,6 +155,56 @@ pub const TextOpts = struct {
     weight: f32 = 0,
     /// Spec text-max-width, ems: the greedy wrap point. 0 never wraps.
     max_width_em: f32 = 10,
+    /// The parts of a formatted text, in the order of their `end`.
+    runs: []const Run = &.{},
+    /// Takes the part of each glyph that is drawn, for the color of its six
+    /// vertices.
+    glyph_runs: ?*std.ArrayList(u32) = null,
+};
+
+/// The style of a part of a label: ["format"] can give one to each part.
+pub const Run = struct {
+    /// The first byte after the part.
+    end: usize,
+    /// Spec font-scale, a factor of text-size.
+    scale: f32 = 1,
+    /// Spec vertical-align of the part in its line.
+    valign: Valign = .bottom,
+};
+
+pub const Valign = enum { bottom, center, top };
+
+/// The height of a capital letter, ems. A smaller part of a line goes up by
+/// its difference in this height to stand at the top.
+const cap_height_em: f32 = 0.72;
+
+/// A label with its parts. No parts is one part with the size of the label.
+const Label = struct {
+    text: []const u8,
+    runs: []const Run = &.{},
+
+    /// The letters of `slice`, which lies inside `text`.
+    fn letters(self: Label, slice: []const u8) Codepoints {
+        var it = Codepoints{ .text = slice, .runs = self.runs };
+        if (self.runs.len > 0 and slice.len > 0) {
+            it.base = @intFromPtr(slice.ptr) - @intFromPtr(self.text.ptr);
+            it.run = std.sort.partitionPoint(Run, self.runs, it.base, struct {
+                fn before(at: usize, r: Run) bool {
+                    return r.end <= at;
+                }
+            }.before);
+        }
+        return it;
+    }
+
+    /// The largest scale of a part in the line `slice`.
+    fn lineScale(self: Label, slice: []const u8) f32 {
+        if (self.runs.len == 0) return 1;
+        var it = self.letters(slice);
+        var most: f32 = 0;
+        while (it.next() != null) most = @max(most, it.style().scale);
+        return if (most > 0) most else 1;
+    }
 };
 
 /// Spec text-line-height's default, ems. Not a tier-1 property (no chart
@@ -172,8 +222,19 @@ const Metrics = struct { width: f32, ascent: f32, descent: f32, inked: bool };
 const Codepoints = struct {
     text: []const u8,
     i: usize = 0,
+    runs: []const Run = &.{},
+    /// The place of `text` in the label.
+    base: usize = 0,
+    /// The part of the letter that `next` gave.
+    run: usize = 0,
+
+    fn style(self: *const Codepoints) Run {
+        if (self.run >= self.runs.len) return .{ .end = 0 };
+        return self.runs[self.run];
+    }
 
     fn next(self: *Codepoints) ?u21 {
+        while (self.run < self.runs.len and self.runs[self.run].end <= self.base + self.i) self.run += 1;
         const rest = self.text[self.i..];
         if (rest.len == 0) return null;
         // A byte that can start no sequence. `utf8Decode` of one such byte
@@ -193,27 +254,39 @@ const Codepoints = struct {
     }
 };
 
+/// How far a smaller part goes up in a line of the scale `line_scale`, ems.
+fn raiseOf(r: Run, line_scale: f32) f32 {
+    return switch (r.valign) {
+        .bottom => 0,
+        .center => cap_height_em * 0.5 * (line_scale - r.scale),
+        .top => cap_height_em * (line_scale - r.scale),
+    };
+}
+
 /// Advance width and ink extents of one line, in px at `scale`. Codepoints
 /// missing from the atlas advance by half an em (the tofu-free chart
 /// convention).
-fn measure(text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) Metrics {
+fn measure(label: Label, line: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) Metrics {
     var m = Metrics{ .width = 0, .ascent = 0, .descent = 0, .inked = false };
-    measureMore(&m, text, atlas, scale);
+    measureMore(&m, label, line, atlas, scale, label.lineScale(line));
     return m;
 }
 
 /// `measure` of a line that goes on with `text`.
-fn measureMore(m: *Metrics, text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32) void {
-    var it = Codepoints{ .text = text };
+fn measureMore(m: *Metrics, label: Label, text: []const u8, atlas: *const glyphs.GlyphAtlas, scale: f32, line_scale: f32) void {
+    var it = label.letters(text);
     while (it.next()) |cp| {
+        const r = it.style();
+        const s = scale * r.scale;
         const g = atlas.get(cp) orelse {
-            m.width += glyph_em_px * 0.5 * scale;
+            m.width += glyph_em_px * 0.5 * s;
             continue;
         };
-        m.width += g.advance * scale;
+        m.width += g.advance * s;
         if (g.h > 0) {
-            m.ascent = @max(m.ascent, g.top * scale);
-            m.descent = @max(m.descent, (g.h - 2 * @as(f32, @floatFromInt(glyphs.buffer_px)) - g.top) * scale);
+            const up = raiseOf(r, line_scale) * glyph_em_px * scale;
+            m.ascent = @max(m.ascent, g.top * s + up);
+            m.descent = @max(m.descent, (g.h - 2 * @as(f32, @floatFromInt(glyphs.buffer_px)) - g.top) * s - up);
             m.inked = true;
         }
     }
@@ -223,14 +296,14 @@ fn measureMore(m: *Metrics, text: []const u8, atlas: *const glyphs.GlyphAtlas, s
 /// at spaces against `max_px`. A single word wider than the limit stays on
 /// its own line (never split mid-word). Lines are slices of `text`.
 fn wrapLines(
-    text: []const u8,
+    label: Label,
     atlas: *const glyphs.GlyphAtlas,
     scale: f32,
     max_px: f32,
     out: *[max_lines][]const u8,
 ) usize {
     var n: usize = 0;
-    var para_it = std.mem.splitScalar(u8, text, '\n');
+    var para_it = std.mem.splitScalar(u8, label.text, '\n');
     while (para_it.next()) |para| {
         if (n == max_lines) break;
         if (max_px <= 0) {
@@ -242,14 +315,14 @@ fn wrapLines(
         var last_break: ?usize = null; // index of the last space seen after `start`
         // The line so far, `para[start..seen]`. Each word is measured one time,
         // and one time more after a break: a line can have 10^6 of them.
-        var so_far = measure("", atlas, scale);
+        var so_far = Metrics{ .width = 0, .ascent = 0, .descent = 0, .inked = false };
         var seen: usize = 0;
         var i: usize = 0;
         while (i <= para.len) : (i += 1) {
             const at_end = i == para.len;
             if (!at_end and para[i] != ' ') continue;
             // `para[start..i]` is the line with one more word on it.
-            measureMore(&so_far, para[seen..i], atlas, scale);
+            measureMore(&so_far, label, para[seen..i], atlas, scale, 1);
             seen = i;
             if (so_far.width > max_px) {
                 if (last_break) |b| {
@@ -258,7 +331,7 @@ fn wrapLines(
                     n += 1;
                     start = b + 1;
                     last_break = null;
-                    so_far = measure(para[start..i], atlas, scale);
+                    so_far = measure(label, para[start..i], atlas, scale);
                     // Re-test the tail against the limit on the next word.
                 }
             }
@@ -305,14 +378,20 @@ pub fn layoutText(
     }
 
     var lines: [max_lines][]const u8 = undefined;
-    const n_lines = wrapLines(text, atlas, scale, opts.max_width_em * em, &lines);
+    const label = Label{ .text = text, .runs = opts.runs };
+    const n_lines = wrapLines(label, atlas, scale, opts.max_width_em * em, &lines);
     if (n_lines == 0) return null;
 
     var mets: [max_lines]Metrics = undefined;
+    // The baseline of each line under the first one, in line heights.
+    var below: [max_lines]f32 = undefined;
+    var scales: [max_lines]f32 = undefined;
     var any = false;
     var widest: f32 = 0;
     for (lines[0..n_lines], 0..) |ln, i| {
-        mets[i] = measure(ln, atlas, scale);
+        scales[i] = label.lineScale(ln);
+        below[i] = if (i == 0) 0 else below[i - 1] + scales[i];
+        mets[i] = measure(label, ln, atlas, scale);
         if (mets[i].inked) any = true;
         widest = @max(widest, mets[i].width);
     }
@@ -323,7 +402,7 @@ pub fn layoutText(
     const lh = line_height_em * em;
     const ascent = mets[0].ascent;
     const descent = mets[n_lines - 1].descent;
-    const height = @as(f32, @floatFromInt(n_lines - 1)) * lh + ascent + descent;
+    const height = below[n_lines - 1] * lh + ascent + descent;
 
     // Anchor: where the anchor point sits ON the block.
     const top: f32 = switch (opts.anchor) {
@@ -342,27 +421,31 @@ pub fn layoutText(
             .right, .top_right, .bottom_right => -m.width,
             else => -m.width * 0.5,
         };
-        const dy: f32 = top + ascent + @as(f32, @floatFromInt(li)) * lh;
+        const dy: f32 = top + ascent + below[li] * lh;
         box.x0 = @min(box.x0, dx);
         box.x1 = @max(box.x1, dx + m.width);
 
         var pen: f32 = 0;
-        var it = Codepoints{ .text = ln };
+        var it = label.letters(ln);
         while (it.next()) |cp| {
+            const r = it.style();
+            const s = scale * r.scale;
             const g = atlas.get(cp) orelse {
-                pen += glyph_em_px * 0.5 * scale;
+                pen += glyph_em_px * 0.5 * s;
                 continue;
             };
             if (g.h > 0) {
                 const buf: f32 = @floatFromInt(glyphs.buffer_px);
                 // The padded SDF cell, positioned by the unpadded ink metrics.
-                const gx0 = dx + pen + (g.left - buf) * scale;
-                const gy0 = dy - (g.top + buf) * scale;
-                const gw = g.w * scale;
-                const gh = g.h * scale;
+                const up = raiseOf(r, scales[li]) * em;
+                const gx0 = dx + pen + (g.left - buf) * s;
+                const gy0 = dy - up - (g.top + buf) * s;
+                const gw = g.w * s;
+                const gh = g.h * s;
                 try emitQuad(gpa, quads, common, gx0, gy0, gx0 + gw, gy0 + gh, .{ g.u0, g.v0, g.u1, g.v1 }, opts.weight);
+                if (opts.glyph_runs) |list| try list.append(gpa, @intCast(it.run));
             }
-            pen += g.advance * scale;
+            pen += g.advance * s;
         }
     }
     return box;
@@ -774,25 +857,25 @@ test "wrapLines: hard breaks, greedy wrap, and an unsplittable word" {
     var out: [max_lines][]const u8 = undefined;
 
     // 60 px = five characters to a line.
-    var n = wrapLines("aa bb cc dd", &atlas, 1.0, 60, &out);
+    var n = wrapLines(.{ .text = "aa bb cc dd" }, &atlas, 1.0, 60, &out);
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expectEqualStrings("aa bb", out[0]);
     try std.testing.expectEqualStrings("cc dd", out[1]);
 
     // A hard break always breaks, wrap limit or not.
-    n = wrapLines("aa\nbb", &atlas, 1.0, 0, &out);
+    n = wrapLines(.{ .text = "aa\nbb" }, &atlas, 1.0, 0, &out);
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expectEqualStrings("aa", out[0]);
     try std.testing.expectEqualStrings("bb", out[1]);
 
     // A word wider than the limit keeps its own line rather than splitting.
-    n = wrapLines("aaaaaaaa bb", &atlas, 1.0, 60, &out);
+    n = wrapLines(.{ .text = "aaaaaaaa bb" }, &atlas, 1.0, 60, &out);
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expectEqualStrings("aaaaaaaa", out[0]);
     try std.testing.expectEqualStrings("bb", out[1]);
 
     // max_width 0 never wraps.
-    n = wrapLines("aa bb cc dd", &atlas, 1.0, 0, &out);
+    n = wrapLines(.{ .text = "aa bb cc dd" }, &atlas, 1.0, 0, &out);
     try std.testing.expectEqual(@as(usize, 1), n);
 }
 

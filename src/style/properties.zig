@@ -16,6 +16,7 @@
 const std = @import("std");
 const vals = @import("value.zig");
 const colors = @import("color.zig");
+const eval_mod = @import("eval.zig");
 
 pub const Value = vals.Value;
 pub const Color = vals.Color;
@@ -47,10 +48,12 @@ pub const ValueType = union(enum) {
     number,
     color,
     boolean,
-    /// Free-form string. The spec's `formatted` (text-field) and
-    /// `resolvedImage` (icon-image, fill-pattern) collapse to plain strings
-    /// at tier 1 — `format`/`image` expressions are tier 2.
-    string,
+    /// The name of an image of the sprite (icon-image, fill-pattern): a
+    /// string, or an ["image"] expression.
+    image,
+    /// The text of a label (text-field): a string, or a ["format"]
+    /// expression with a style for each part.
+    formatted,
     /// Closed variant set; a constant must match one exactly.
     enumeration: []const []const u8,
     /// Array of numbers. A fixed length pins the arity (text-offset is
@@ -115,7 +118,7 @@ pub const background_props = [_]Prop{
     .{ .name = "background-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = false },
     // "Defaults to 1", range [0, 1].
     .{ .name = "background-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = false },
-    .{ .name = "background-pattern", .scope = .paint, .value_type = .string, .default = .null, .data_driven = false },
+    .{ .name = "background-pattern", .scope = .paint, .value_type = .image, .default = .null, .data_driven = false },
 };
 
 pub const fill_props = [_]Prop{
@@ -129,7 +132,7 @@ pub const fill_props = [_]Prop{
     // "Defaults to \"#000000\""; disabled by fill-pattern; data-driven (0.19.0).
     .{ .name = "fill-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = true },
     // resolvedImage, no printed default; data-driven (0.49.0).
-    .{ .name = "fill-pattern", .scope = .paint, .value_type = .string, .default = .null, .data_driven = true },
+    .{ .name = "fill-pattern", .scope = .paint, .value_type = .image, .default = .null, .data_driven = true },
 };
 
 pub const line_props = [_]Prop{
@@ -162,7 +165,7 @@ pub const symbol_props = [_]Prop{
     // "Defaults to \"auto\"". Not data-driven.
     .{ .name = "symbol-z-order", .scope = .layout, .value_type = .{ .enumeration = &z_order_variants }, .default = .{ .string = "auto" }, .data_driven = false },
     // resolvedImage, no printed default; data-driven (0.35.0).
-    .{ .name = "icon-image", .scope = .layout, .value_type = .string, .default = .null, .data_driven = true },
+    .{ .name = "icon-image", .scope = .layout, .value_type = .image, .default = .null, .data_driven = true },
     // "Defaults to 1", factor of original size, range [0, ∞); data-driven (0.35.0).
     .{ .name = "icon-size", .scope = .layout, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
     // "Defaults to 0", degrees clockwise; data-driven (0.21.0).
@@ -178,7 +181,7 @@ pub const symbol_props = [_]Prop{
     // "Defaults to 10", ems, range [0, ∞); data-driven (0.40.0).
     .{ .name = "text-max-width", .scope = .layout, .value_type = .number, .default = .{ .number = 10 }, .data_driven = true },
     // formatted; "Defaults to \"\""; data-driven (0.33.0).
-    .{ .name = "text-field", .scope = .layout, .value_type = .string, .default = .{ .string = "" }, .data_driven = true },
+    .{ .name = "text-field", .scope = .layout, .value_type = .formatted, .default = .{ .string = "" }, .data_driven = true },
     // "Defaults to ["Open Sans Regular","Arial Unicode MS Regular"]";
     // data-driven (0.43.0).
     .{ .name = "text-font", .scope = .layout, .value_type = .string_array, .default = .{ .array = &font_default }, .data_driven = true },
@@ -260,7 +263,9 @@ pub fn coerce(vt: ValueType, v: Value) ?Value {
     switch (vt) {
         .number => if (v == .number) return v,
         .boolean => if (v == .boolean) return v,
-        .string => if (v == .string) return v,
+        .image => if (v == .string) return v,
+        // A ["format"] of fixed parts is a constant with its parts.
+        .formatted => if (v == .string or eval_mod.formatSections(v) != null) return v,
         .color => switch (v) {
             .color => return v,
             .string => |s| if (colors.parse(s)) |c| return .{ .color = c },

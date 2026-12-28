@@ -1378,6 +1378,18 @@ const ZoomSweep = struct {
     }
 };
 
+/// Whether an ["image"] is in the tree of `e`.
+pub fn hasImage(e: *const Expr) bool {
+    if (e.* == .image_op) return true;
+    var found = false;
+    eachChild(e, &found, struct {
+        fn visit(f: *bool, child: *const Expr) void {
+            if (!f.* and hasImage(child)) f.* = true;
+        }
+    }.visit);
+    return found;
+}
+
 fn eachChild(e: *const Expr, ctx: anytype, comptime visit: anytype) void {
     switch (e.*) {
         .literal, .zoom, .geometry_type, .id, .var_ref, .global_state, .elevation, .heatmap_density, .line_progress, .properties, .distance => {},

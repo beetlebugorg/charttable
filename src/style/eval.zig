@@ -49,6 +49,12 @@ pub const Feature = struct {
     }
 };
 
+/// Whether the host has an image.
+pub const Images = struct {
+    ptr: *const anyopaque,
+    has_fn: *const fn (*const anyopaque, []const u8) bool,
+};
+
 pub const Context = struct {
     zoom: f64 = 0,
     feature: Feature = .{},
@@ -61,6 +67,8 @@ pub const Context = struct {
     line_progress: f64 = 0,
     /// Sprite images the host has loaded (["image"] availability).
     available_images: []const []const u8 = &.{},
+    /// The same question to a sprite that has no list of its names.
+    images: ?Images = null,
     /// Runtime `let` bindings; managed by eval (push on let entry, pop on
     /// exit). Parse-time indices line up with this stack by construction.
     bindings: std.ArrayList(Value) = .empty,
@@ -180,7 +188,7 @@ fn evalNode(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
                 .string => |s| s,
                 else => return error.Eval,
             };
-            var available = false;
+            var available = if (ctx.images) |im| im.has_fn(im.ptr, name) else false;
             for (ctx.available_images) |img| {
                 if (std.mem.eql(u8, img, name)) {
                     available = true;
@@ -319,13 +327,19 @@ fn evalNode(a: std.mem.Allocator, e: *const Expr, ctx: *Context) Error!Value {
             // nulls; a failing assertion inside coalesce fails the whole
             // expression) — generated dead branches survive because absent
             // properties are null, not errors.
+            // With no image of the list at hand the first one is the value,
+            // so the host learns which one to bring.
+            var absent: Value = .null;
             for (list) |sub| {
                 const v = try evalNode(a, sub, ctx);
                 if (v == .null) continue;
-                if (isImageValue(v) and !imageAvailable(v)) continue;
+                if (isImageValue(v) and !imageAvailable(v)) {
+                    if (absent == .null) absent = v;
+                    continue;
+                }
                 return v;
             }
-            return .null;
+            return absent;
         },
         .case_op => |c| {
             for (c.conds, c.outs) |cond, out| {
@@ -491,6 +505,43 @@ fn formatDecimal(a: std.mem.Allocator, n: f64, min_frac: usize, max_frac: usize)
 fn isImageValue(v: Value) bool {
     if (v != .object or v.object.len != 2) return false;
     return std.mem.eql(u8, v.object[0].key, "name") and std.mem.eql(u8, v.object[1].key, "available");
+}
+
+/// The name of an image: a string, or the result of ["image"].
+pub fn imageName(v: Value) ?[]const u8 {
+    if (v == .string) return v.string;
+    if (!isImageValue(v) or v.object[0].value != .string) return null;
+    return v.object[0].value.string;
+}
+
+/// The parts of a ["format"] result, or null for another value.
+pub fn formatSections(v: Value) ?[]const Value {
+    if (v != .object or v.object.len != 1) return null;
+    const e = v.object[0];
+    if (!std.mem.eql(u8, e.key, "sections") or e.value != .array) return null;
+    return e.value.array;
+}
+
+/// The field `key` of one part, null when the style did not set it.
+pub fn sectionField(section: Value, key: []const u8) Value {
+    if (section != .object) return .null;
+    for (section.object) |e| {
+        if (std.mem.eql(u8, e.key, key)) return e.value;
+    }
+    return .null;
+}
+
+/// The plain text of a label: a string, or the parts of ["format"] one after
+/// the other.
+pub fn plainText(a: std.mem.Allocator, v: Value) error{OutOfMemory}!?[]const u8 {
+    if (v == .string) return v.string;
+    const sections = formatSections(v) orelse return null;
+    var all: std.ArrayList(u8) = .empty;
+    for (sections) |s| {
+        const t = sectionField(s, "text");
+        if (t == .string) try all.appendSlice(a, t.string);
+    }
+    return all.items;
 }
 
 fn imageAvailable(v: Value) bool {
