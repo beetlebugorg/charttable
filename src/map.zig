@@ -907,7 +907,9 @@ pub fn buildSceneWithRasters(
         // resolve once per layer instead of once per feature.
         var placement: Placement = .point;
         var sym: SymbolLayer = undefined;
+        var symbol_props: SymbolProps = undefined;
         if (sl.kind == .symbol) {
+            symbol_props = SymbolProps.of(sl);
             if (strProp(sl, "symbol-placement", arena, &ctx, &out.eval_errors)) |p| placement = Placement.parse(p);
             sym = .{
                 .placement = placement,
@@ -1065,7 +1067,7 @@ pub fn buildSceneWithRasters(
                 var color: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
                 switch (sl.kind) {
                     .symbol => {
-                        try layoutSymbolFeature(arena, sl, &ctx, assets, f, .{
+                        try layoutSymbolFeature(arena, &symbol_props, &ctx, assets, f, .{
                             .rect = rect,
                             .dx = at_x,
                             .dy = at_y,
@@ -1720,6 +1722,46 @@ const SymbolLayer = struct {
     halo: ?Color,
 };
 
+/// The properties that each symbol of a layer asks, looked up once for the
+/// layer. By name for each symbol, the search cost as much as the symbol.
+const SymbolProps = struct {
+    icon_anchor: styles.PropValue,
+    icon_image: styles.PropValue,
+    icon_offset: styles.PropValue,
+    icon_opacity: styles.PropValue,
+    icon_rotate: styles.PropValue,
+    icon_size: styles.PropValue,
+    text_anchor: styles.PropValue,
+    text_color: styles.PropValue,
+    text_field: styles.PropValue,
+    text_halo_width: styles.PropValue,
+    text_letter_spacing: styles.PropValue,
+    text_max_width: styles.PropValue,
+    text_offset: styles.PropValue,
+    text_opacity: styles.PropValue,
+    text_radial_offset: styles.PropValue,
+    text_size: styles.PropValue,
+    text_transform: styles.PropValue,
+    text_variable_anchor: styles.PropValue,
+    text_variable_anchor_offset: styles.PropValue,
+
+    fn of(sl: *const styles.Layer) SymbolProps {
+        var p: SymbolProps = undefined;
+        inline for (@typeInfo(SymbolProps).@"struct".field_names) |field| {
+            const name = comptime blk: {
+                var n = field[0..field.len].*;
+                for (&n) |*c| {
+                    if (c.* == '_') c.* = '-';
+                }
+                const done = n;
+                break :blk done;
+            };
+            @field(p, field) = resolveProp(sl, &name).?;
+        }
+        return p;
+    }
+};
+
 const SymbolCtx = struct {
     rect: coord.WorldRect,
     /// The corner of the tile from the scene origin. In a tile of low zoom a point near
@@ -1746,7 +1788,7 @@ const SymbolCtx = struct {
 /// one glyph range.
 fn layoutSymbolFeature(
     arena: std.mem.Allocator,
-    sl: *const styles.Layer,
+    props: *const SymbolProps,
     ctx: *eval_mod.Context,
     assets: Assets,
     f: *const mvt.Feature,
@@ -1803,23 +1845,23 @@ fn layoutSymbolFeature(
 
         // ---- icon
         icon: {
-            const nv = evalProp(arena, resolveProp(sl, "icon-image") orelse break :icon, ctx, .null, errors);
+            const nv = evalProp(arena, props.icon_image, ctx, .null, errors);
             const name = eval_mod.imageName(nv) orelse break :icon;
             if (name.len == 0) break :icon;
             const icon = (if (assets.sprite) |sp| sp.lookup(name) else null) orelse {
                 try missing.put(arena, try arena.dupe(u8, name), {});
                 break :icon;
             };
-            const size: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "icon-size").?, ctx, .{ .number = 1 }, errors), 1));
+            const size: f32 = @floatCast(asNum(evalProp(arena, props.icon_size, ctx, .{ .number = 1 }, errors), 1));
             // A line-placed icon turns with its segment; icon-rotate is the
             // spec's extra turn on top of that.
             common.rotate_deg = tangent_deg +
-                @as(f32, @floatCast(asNum(evalProp(arena, resolveProp(sl, "icon-rotate").?, ctx, .{ .number = 0 }, errors), 0)));
+                @as(f32, @floatCast(asNum(evalProp(arena, props.icon_rotate, ctx, .{ .number = 0 }, errors), 0)));
             common.map_align = sc.sym.icon_map_align;
             var place = symbol.IconPlace{};
-            place.anchor = anchorOf(evalProp(arena, resolveProp(sl, "icon-anchor").?, ctx, .null, errors)) orelse .center;
-            place.offset = asPair(evalProp(arena, resolveProp(sl, "icon-offset").?, ctx, .null, errors)) orelse .{ 0, 0 };
-            const alpha = opacityOf(sl, "icon-opacity", arena, ctx, errors);
+            place.anchor = anchorOf(evalProp(arena, props.icon_anchor, ctx, .null, errors)) orelse .center;
+            place.offset = asPair(evalProp(arena, props.icon_offset, ctx, .null, errors)) orelse .{ 0, 0 };
+            const alpha = opacityOf(props.icon_opacity, arena, ctx, errors);
             var box = try symbol.layoutIcon(arena, icon, size, place, common, quads);
             box.firm = sc.sym.icon_overlap == .never;
             const ibox = scaledBox(box, px, py, sc.size_scale);
@@ -1835,32 +1877,30 @@ fn layoutSymbolFeature(
 
         // ---- text
         if (assets.glyph_atlas) |ga| text: {
-            const tv = evalProp(arena, resolveProp(sl, "text-field") orelse break :text, ctx, .null, errors);
+            const tv = evalProp(arena, props.text_field, ctx, .null, errors);
             var text = try eval_mod.plainText(arena, tv) orelse break :text;
             if (text.len == 0) break :text;
-            const casing = evalProp(arena, resolveProp(sl, "text-transform").?, ctx, .null, errors);
+            const casing = evalProp(arena, props.text_transform, ctx, .null, errors);
             if (casing == .string and !std.mem.eql(u8, casing.string, "none")) {
                 const own = try arena.dupe(u8, text);
                 symbol.changeCase(own, std.mem.eql(u8, casing.string, "uppercase"));
                 text = own;
             }
-            const size: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-size").?, ctx, .{ .number = 16 }, errors), 16));
+            const size: f32 = @floatCast(asNum(evalProp(arena, props.text_size, ctx, .{ .number = 16 }, errors), 16));
             var topts = symbol.TextOpts{ .size_px = size };
-            topts.max_width_em = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-max-width").?, ctx, .{ .number = 10 }, errors), 10));
+            topts.max_width_em = @floatCast(asNum(evalProp(arena, props.text_max_width, ctx, .{ .number = 10 }, errors), 10));
             // text-halo-width is px; the SDF field measures distance in em-24
             // px at 1/8 per px (fontnik's radius-8, cutoff-0.25 encoding), so
             // one halo px is 24/(size*8) of the field. Clamped short of the
             // 0.5 that would flood the whole glyph cell.
-            const halo_px = asNum(evalProp(arena, resolveProp(sl, "text-halo-width").?, ctx, .{ .number = 0 }, errors), 0);
+            const halo_px = asNum(evalProp(arena, props.text_halo_width, ctx, .{ .number = 0 }, errors), 0);
             if (halo_px > 0 and size > 0) {
                 topts.weight = @floatCast(@min(0.45, halo_px * 3.0 / @as(f64, size)));
             }
-            topts.letter_spacing_em = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-letter-spacing").?, ctx, .{ .number = 0 }, errors), 0));
-            const places = try textPlaces(arena, sl, ctx, errors);
+            topts.letter_spacing_em = @floatCast(asNum(evalProp(arena, props.text_letter_spacing, ctx, .{ .number = 0 }, errors), 0));
+            const places = try textPlaces(arena, props, ctx, errors);
             var tcolor: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
-            if (resolveProp(sl, "text-color")) |cpv| {
-                if (asColor(evalProp(arena, cpv, ctx, .null, errors))) |c| tcolor = c;
-            }
+            if (asColor(evalProp(arena, props.text_color, ctx, .null, errors))) |c| tcolor = c;
             // The parts of a formatted text, and the color of each.
             var runs: std.ArrayList(symbol.Run) = .empty;
             var run_colors: std.ArrayList(?[4]u8) = .empty;
@@ -1920,7 +1960,7 @@ fn layoutSymbolFeature(
                 }
                 const added = text_scratch.items.len - scratch_before;
                 const rgba = tcolor.rgba8();
-                const alpha = opacityOf(sl, "text-opacity", arena, ctx, errors);
+                const alpha = opacityOf(props.text_opacity, arena, ctx, errors);
                 try text_paint_scratch.ensureUnusedCapacity(arena, added);
                 for (0..added) |i| {
                     const own = if (glyph_runs.items.len == 0) null else run_colors.items[glyph_runs.items[i / 6]];
@@ -1979,9 +2019,9 @@ fn scaledBox(box: symbol.Box, px: f32, py: f32, scale: f32) symbol.Box {
 }
 
 /// The places where a label may stand, the best one first. There is always one.
-fn textPlaces(arena: std.mem.Allocator, sl: *const styles.Layer, ctx: *eval_mod.Context, errors: *usize) error{OutOfMemory}![]const symbol.TextPlace {
+fn textPlaces(arena: std.mem.Allocator, props: *const SymbolProps, ctx: *eval_mod.Context, errors: *usize) error{OutOfMemory}![]const symbol.TextPlace {
     var places: std.ArrayList(symbol.TextPlace) = .empty;
-    const pairs = evalProp(arena, resolveProp(sl, "text-variable-anchor-offset").?, ctx, .null, errors);
+    const pairs = evalProp(arena, props.text_variable_anchor_offset, ctx, .null, errors);
     if (pairs == .array) {
         var i: usize = 0;
         while (i + 1 < pairs.array.len and places.items.len < max_text_places) : (i += 2) {
@@ -1991,9 +2031,9 @@ fn textPlaces(arena: std.mem.Allocator, sl: *const styles.Layer, ctx: *eval_mod.
         }
         if (places.items.len > 0) return places.items;
     }
-    const radial: f32 = @floatCast(asNum(evalProp(arena, resolveProp(sl, "text-radial-offset").?, ctx, .{ .number = 0 }, errors), 0));
-    const offset = asPair(evalProp(arena, resolveProp(sl, "text-offset").?, ctx, .null, errors)) orelse .{ 0, 0 };
-    const anchors = evalProp(arena, resolveProp(sl, "text-variable-anchor").?, ctx, .null, errors);
+    const radial: f32 = @floatCast(asNum(evalProp(arena, props.text_radial_offset, ctx, .{ .number = 0 }, errors), 0));
+    const offset = asPair(evalProp(arena, props.text_offset, ctx, .null, errors)) orelse .{ 0, 0 };
+    const anchors = evalProp(arena, props.text_variable_anchor, ctx, .null, errors);
     if (anchors == .array) {
         for (anchors.array) |v| {
             if (places.items.len == max_text_places) break;
@@ -2005,7 +2045,7 @@ fn textPlaces(arena: std.mem.Allocator, sl: *const styles.Layer, ctx: *eval_mod.
         }
         if (places.items.len > 0) return places.items;
     }
-    const anchor = anchorOf(evalProp(arena, resolveProp(sl, "text-anchor").?, ctx, .null, errors)) orelse .center;
+    const anchor = anchorOf(evalProp(arena, props.text_anchor, ctx, .null, errors)) orelse .center;
     try places.append(arena, .{ .anchor = anchor, .offset_em = if (radial != 0) symbol.radialOffset(anchor, radial) else offset });
     return places.items;
 }
@@ -2029,8 +2069,8 @@ fn asPair(v: Value) ?[2]f32 {
     return .{ @floatCast(v.array[0].number), @floatCast(v.array[1].number) };
 }
 
-fn opacityOf(sl: *const styles.Layer, name: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) u8 {
-    const v = asNum(evalProp(arena, resolveProp(sl, name).?, ctx, .{ .number = 1 }, errors), 1);
+fn opacityOf(pv: styles.PropValue, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) u8 {
+    const v = asNum(evalProp(arena, pv, ctx, .{ .number = 1 }, errors), 1);
     if (!(v >= 0)) return 0;
     return @intFromFloat(@min(v, 1) * 255 + 0.5);
 }
