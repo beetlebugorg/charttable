@@ -20,6 +20,8 @@ const mvt = @import("source/mvt.zig");
 const coord = @import("source/coord.zig");
 const fill = @import("layout/fill.zig");
 const line = @import("layout/line.zig");
+const line_patterns = @import("layout/line_pattern.zig");
+const circle = @import("layout/circle.zig");
 const symbol = @import("layout/symbol.zig");
 const sprites = @import("symbol/sprite.zig");
 const glyphs = @import("symbol/glyphs.zig");
@@ -878,7 +880,7 @@ pub fn buildSceneWithRasters(
                 }
                 continue;
             },
-            .fill, .line => {},
+            .fill, .line, .circle => {},
             .symbol => {},
             .hillshade, .color_relief => {
                 try layoutDemLayer(arena, style, sl, layer_i, rasters, view, &ctx, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges, &out.eval_errors);
@@ -900,6 +902,7 @@ pub fn buildSceneWithRasters(
         const sort_prop = resolveProp(sl, switch (sl.kind) {
             .fill => "fill-sort-key",
             .line => "line-sort-key",
+            .circle => "circle-sort-key",
             else => "symbol-sort-key",
         });
 
@@ -950,6 +953,8 @@ pub fn buildSceneWithRasters(
         // data-driven: tile57 concats "pat:" onto a feature property), so the
         // layer's triangles split into one range per distinct cell.
         const is_pattern = sl.kind == .fill and sl.get("fill-pattern") != null;
+        // A line with an image draws textured quads and no triangles.
+        const line_pattern = if (sl.kind == .line) sl.get("line-pattern") != null else false;
         // Only layers whose color or opacity moves with the camera alone
         // need a span; everything else is baked correctly at layout.
         const paint_kind = if (is_pattern)
@@ -1000,6 +1005,9 @@ pub fn buildSceneWithRasters(
                 dx + @as(f32, @floatCast(tile_span)),
                 dy + @as(f32, @floatCast(rect.y1 - rect.y0)),
             };
+            var icon_kind: types.Kind = .symbol;
+            var pieces_left = line_patterns.max_pieces;
+            const tile_verts_first = verts.items.len;
             const tile_quads_first: u32 = @intCast(quads.items.len);
             var text_scratch: std.ArrayList(types.Quad) = .empty;
             var text_paint_scratch: std.ArrayList(types.PaintVertex) = .empty;
@@ -1024,6 +1032,7 @@ pub fn buildSceneWithRasters(
                 switch (sl.kind) {
                     .fill => if (f.geom_type != .polygon) continue,
                     .line => if (f.geom_type != .linestring and f.geom_type != .polygon) continue,
+                    .circle => if (f.geom_type != .point) continue,
                     .symbol => if (placement.isLine()) {
                         if (f.geom_type != .linestring and f.geom_type != .polygon) continue;
                     } else if (f.geom_type != .point) continue,
@@ -1117,7 +1126,40 @@ pub fn buildSceneWithRasters(
                             .depth = feat_depth,
                         }, &verts, &indices);
                     },
-                    .line => {
+                    .circle => {
+                        try layoutCircles(arena, sl, &ctx, f, .{
+                            .x = at_x,
+                            .y = at_y,
+                            .span = tile_span,
+                            .extent = tl.extent,
+                            .depth = feat_depth,
+                            .most = tile_verts_first + circle.max_vertices,
+                        }, &verts, &indices, &paint, &paint_hi, &out.eval_errors);
+                        continue;
+                    },
+                    .line => if (line_pattern) {
+                        icon_kind = .line;
+                        const name = strProp(sl, "line-pattern", arena, &ctx, &out.eval_errors) orelse continue;
+                        if (name.len == 0) continue;
+                        const icon = (if (assets.sprite) |sp| sp.lookup(name) else null) orelse {
+                            try missing.put(arena, try arena.dupe(u8, name), {});
+                            continue;
+                        };
+                        const at = quads.items.len;
+                        try line_patterns.layoutPatternLine(arena, f.parts, tl.extent, tile_span, .{
+                            .icon = icon,
+                            .width_px = @floatCast(asNum(evalProp(arena, resolveProp(sl, "line-width").?, &ctx, .{ .number = 1 }, &out.eval_errors), 1)),
+                            .px_per_unit = px_per_unit,
+                            .closed = f.geom_type == .polygon,
+                            .depth = feat_depth,
+                            .dx = at_x,
+                            .dy = at_y,
+                        }, &pieces_left, &quads);
+                        if (pieces_left == 0) out.eval_errors += 1;
+                        const alpha = opacityOf(resolveProp(sl, "line-opacity").?, arena, &ctx, &out.eval_errors);
+                        try quad_paint.appendNTimes(arena, .{ .color = .{ 255, 255, 255, alpha } }, quads.items.len - at);
+                        continue;
+                    } else {
                         const fields = MvtFields{ .layer = tl, .feature = f };
                         const cv = runProp(arena, &progs.color, &fields, view.zoom, sl, "line-color", &ctx, .null, &out.eval_errors);
                         color = asColor(cv) orelse DEFAULT_COLOR;
@@ -1191,14 +1233,14 @@ pub fn buildSceneWithRasters(
                 }
             }
 
-            if (sl.kind == .symbol) {
+            if (sl.kind == .symbol or line_pattern) {
                 const icon_count: u32 = @intCast(quads.items.len - tile_quads_first);
                 if (icon_count > 0) {
                     try ranges.append(arena, .{
                         .first = tile_quads_first,
                         .count = icon_count,
                         .paint_key = @intCast(layer_i),
-                        .kind = .symbol,
+                        .kind = icon_kind,
                         .prim = .quads,
                         .atlas = .sprite,
                     });
@@ -1235,7 +1277,8 @@ pub fn buildSceneWithRasters(
                 .count = count,
                 .paint_key = @intCast(layer_i),
                 .pattern = run_pattern,
-                .clip = tile_clip,
+                // A circle goes over the edge of its tile, which alone draws it.
+                .clip = if (sl.kind == .circle) types.CLIP_NONE else tile_clip,
                 .kind = if (is_pattern) .pattern else if (sl.kind == .fill) .area else .line,
                 .prim = .triangles,
                 // A pattern cell is mostly transparent: it must blend over
@@ -1721,6 +1764,70 @@ const SymbolLayer = struct {
     /// The style's text-halo-color, or null to keep the scene background.
     halo: ?Color,
 };
+
+const CircleTile = struct {
+    x: f64,
+    y: f64,
+    span: f64,
+    extent: u32,
+    depth: f32,
+    /// No circle begins when `verts` has more than this.
+    most: usize,
+};
+
+/// The circles of one feature, with the paint of their two colors.
+fn layoutCircles(
+    arena: std.mem.Allocator,
+    sl: *const styles.Layer,
+    ctx: *eval_mod.Context,
+    f: *const mvt.Feature,
+    tile: CircleTile,
+    verts: *std.ArrayList(types.Vertex),
+    indices: *std.ArrayList(u32),
+    paint: *std.ArrayList(types.PaintVertex),
+    paint_hi: *std.ArrayList(types.PaintVertex),
+    errors: *usize,
+) error{OutOfMemory}!void {
+    const radius: f32 = @floatCast(@max(0, asNum(evalProp(arena, resolveProp(sl, "circle-radius").?, ctx, .{ .number = 5 }, errors), 5)));
+    const stroke: f32 = @floatCast(@max(0, asNum(evalProp(arena, resolveProp(sl, "circle-stroke-width").?, ctx, .{ .number = 0 }, errors), 0)));
+    const fill_color = colorWith(sl, "circle-color", "circle-opacity", arena, ctx, errors);
+    const stroke_color = colorWith(sl, "circle-stroke-color", "circle-stroke-opacity", arena, ctx, errors);
+    const ext: f64 = @floatFromInt(tile.extent);
+    for (f.parts) |part| for (part) |pt| {
+        // A tile carries the points of its neighbors near the edge. Each
+        // circle draws one time, from the tile that has its point.
+        if (pt.x < 0 or pt.y < 0 or pt.x >= tile.extent or pt.y >= tile.extent) continue;
+        if (verts.items.len > tile.most) {
+            errors.* += 1;
+            return;
+        }
+        const o = circle.Options{
+            .x = @floatCast(@as(f64, @floatFromInt(pt.x)) / ext * tile.span + tile.x),
+            .y = @floatCast(@as(f64, @floatFromInt(pt.y)) / ext * tile.span + tile.y),
+            .depth = tile.depth,
+        };
+        const rings = [2]struct { f32, f32, [4]u8 }{
+            .{ 0, radius, fill_color },
+            .{ radius, radius + stroke, stroke_color },
+        };
+        for (rings) |r| {
+            if (r[2][3] == 0) continue;
+            const before = verts.items.len;
+            try circle.layoutRing(arena, r[0], r[1], o, verts, indices);
+            const added = verts.items.len - before;
+            try paint.appendNTimes(arena, .{ .color = r[2] }, added);
+            try paint_hi.appendNTimes(arena, .{ .color = r[2] }, added);
+        }
+    };
+}
+
+/// A color of the style with its opacity. No color draws nothing.
+fn colorWith(sl: *const styles.Layer, color: []const u8, opacity: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) [4]u8 {
+    var c = (asColor(evalProp(arena, resolveProp(sl, color).?, ctx, .null, errors)) orelse return .{ 0, 0, 0, 0 }).rgba8();
+    const alpha = opacityOf(resolveProp(sl, opacity).?, arena, ctx, errors);
+    c[3] = @intCast((@as(u32, c[3]) * alpha + 127) / 255);
+    return c;
+}
 
 /// The properties that each symbol of a layer asks, looked up once for the
 /// layer. By name for each symbol, the search cost as much as the symbol.

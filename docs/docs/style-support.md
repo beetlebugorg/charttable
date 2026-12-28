@@ -30,7 +30,7 @@ int main(void) {
         "\"layers\":["
         "{\"id\":\"roads\",\"type\":\"line\",\"source\":\"s\","
         "\"source-layer\":\"roads\",\"paint\":{\"line-blur\":1}},"
-        "{\"id\":\"towns\",\"type\":\"circle\",\"source\":\"s\","
+        "{\"id\":\"towns\",\"type\":\"heatmap\",\"source\":\"s\","
         "\"source-layer\":\"towns\"}]}";
 
     charttable *ct = charttable_open(NULL);
@@ -79,10 +79,11 @@ charttable reads `encoding`, `maxzoom`, and, for a raster, `tileSize`. It does n
 | `fill` | Yes. Polygons only. |
 | `line` | Yes. Lines, and the outlines of polygons. |
 | `symbol` | Yes. Icons and text. |
+| `circle` | Yes, on points. |
 | `raster` | Yes. |
 | `hillshade` | Yes. |
 | `color-relief` | Yes. |
-| `circle`, `heatmap`, `fill-extrusion`, `sky` | Skipped. The other layers draw. |
+| `heatmap`, `fill-extrusion`, `sky` | Skipped. The other layers draw. |
 
 These keys work on each layer type that draws: `id`, `source`, `source-layer`, `minzoom`, `maxzoom`, `filter`, and the layout property `visibility`. A layer draws at its `minzoom` and does not draw at its `maxzoom`. Both can be fractions. The test uses the build zoom, which has steps of 0.25, so a layer can start or stop up to 0.125 of a level before its value ([The map and the scene](concepts/scene.md#the-area-and-the-zoom-of-a-scene)). Two layers with the same `id` are an error, and the old style stays.
 
@@ -120,8 +121,17 @@ To draw an outline, add a `line` layer on the same source layer.
 | `line-dasharray` | Yes | Yes |
 | `line-cap`, `line-join` | Yes | Yes |
 | `line-sort-key` | Yes, inside one tile | Yes |
-| `line-pattern` | Skipped, and the full layer goes too | |
+| `line-pattern` | Yes. The image has the height of `line-width` and repeats along the line. A name with no image draws no line. | Yes |
 | `line-blur`, `line-gap-width`, `line-gradient`, `line-miter-limit`, `line-offset`, `line-round-limit`, `line-translate`, `line-translate-anchor` | Skipped | |
+
+### Circle
+
+| Property | Support | Feature |
+|---|---|---|
+| `circle-radius`, `circle-color`, `circle-opacity` | Yes | Yes |
+| `circle-stroke-width`, `circle-stroke-color`, `circle-stroke-opacity` | Yes | Yes |
+| `circle-sort-key` | Yes, inside one tile | Yes |
+| `circle-blur`, `circle-pitch-alignment`, `circle-pitch-scale`, `circle-translate`, `circle-translate-anchor` | Skipped | |
 
 ### Symbol: placement
 

@@ -8,7 +8,7 @@ command charttable_query {
                      size_t *out_len);}
     summary {Gives the features that the style draws at one point, as JSON.}
     description {
-        The query needs a style and its sources. It needs no surface, and does not use the camera. Only fill, line, and symbol layers give hits. The filter, the visibility, `minzoom`, and `maxzoom` of a layer apply.
+        The query needs a style and its sources. It needs no surface, and does not use the camera. Only fill, line, circle, and symbol layers give hits. The filter, the visibility, `minzoom`, and `maxzoom` of a layer apply.
 
         | Layer | Hit |
         |---|---|
@@ -29,7 +29,7 @@ command charttable_query {
         | Key | Value |
         |---|---|
         | `layer` | The `id` of the layer. |
-        | `type` | `fill`, `line`, or `symbol`. |
+        | `type` | `fill`, `line`, `circle`, or `symbol`. |
         | `index` | The index of the layer in the style. |
         | `source-layer` | The layer of the vector tile. |
         | `id` | The id of the feature, or null. |
@@ -40,13 +40,14 @@ command charttable_query {
         `values` has these properties, with their default when the style does not set them:
 
         - fill: `fill-color`, `fill-opacity`, `fill-pattern`, `fill-sort-key`.
-        - line: `line-color`, `line-width`, `line-dasharray`, `line-sort-key`.
+        - line: `line-color`, `line-width`, `line-dasharray`, `line-pattern`, `line-sort-key`.
+        - circle: `circle-color`, `circle-opacity`, `circle-radius`, `circle-sort-key`.
         - symbol: `icon-image`, `icon-rotate`, `icon-size`, `text-field`, `text-color`, `text-size`, `symbol-sort-key`.
     }
     argument lon { summary {The longitude in degrees.} }
     argument lat { summary {The latitude in degrees.} }
     argument zoom { summary {The zoom for the expressions and the tiles. It can have a fraction.} }
-    argument tolerance_px { summary {The largest distance for a line or a symbol, in pixels at the zoom, where a tile is 512 pixels wide. 0 or more.} }
+    argument tolerance_px { summary {The largest distance for a line, a circle, or a symbol, in pixels at the zoom, where a tile is 512 pixels wide. 0 or more.} }
     argument layers { summary {The `id` of each layer to test, or NULL for all layers.} }
     argument layer_count { summary {The number of the ids. It has no effect when `layers` is NULL and the count is 0.} }
     argument out_json { summary {Gets the JSON, NUL-terminated. Do not free it. It is valid until the next `charttable_query` on the handle, or until `charttable_close`. NULL after an error.} }

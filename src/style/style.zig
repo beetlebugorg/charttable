@@ -479,23 +479,9 @@ fn parseLayer(p: *P, j: std.json.Value, index: usize, seen: *std.StringArrayHash
         return null;
     };
     const kind = LayerType.parse(type_name) orelse {
-        try p.diag(id, "type", "unsupported layer type \"{s}\" (tier 1: background/fill/line/symbol/raster/hillshade/color-relief) — skipped", .{type_name});
+        try p.diag(id, "type", "unsupported layer type \"{s}\" (these draw: background, fill, line, symbol, circle, raster, hillshade, color-relief) — skipped", .{type_name});
         return null;
     };
-
-    // A patterned line drawn without its pattern is a fat SOLID line in the
-    // default black — a T-stub boundary becomes a blanket around every parcel
-    // it borders. The pattern IS the layer's look; without it the layer goes,
-    // like a layer whose filter cannot be honored. (fill-pattern needs no
-    // such guard: an unresolvable fill pattern already draws nothing.)
-    if (kind == .line) {
-        if (obj.get("paint")) |pj| {
-            if (pj == .object and pj.object.get("line-pattern") != null) {
-                try p.diag(id, "line-pattern", "line-pattern is tier 2 — layer dropped (a solid default line would blanket its areas)", .{});
-                return null;
-            }
-        }
-    }
 
     var out = Layer{
         .id = id,
@@ -525,6 +511,17 @@ fn parseLayer(p: *P, j: std.json.Value, index: usize, seen: *std.StringArrayHash
     try parseSection(p, &props, kind, id, obj.get("layout"), .layout);
     try parseSection(p, &props, kind, id, obj.get("paint"), .paint);
     out.props = props.items;
+
+    // A line with an image that cannot be read would draw as a black line: a
+    // border with teeth becomes a blanket around every area.
+    if (kind == .line and out.get("line-pattern") == null) {
+        if (obj.get("paint")) |pj| {
+            if (pj == .object and pj.object.get("line-pattern") != null) {
+                try p.diag(id, "line-pattern", "a line without its pattern would be a plain one — layer dropped", .{});
+                return null;
+            }
+        }
+    }
     return out;
 }
 
@@ -821,13 +818,13 @@ test "filter parses through expr and surfaces Deps" {
 test "unknown props, unknown layer types, bad expressions: diagnostics, not failure" {
     var st = try parse(t.allocator,
         \\{"version":8,"sources":{},"layers":[
-        \\ {"id":"c","type":"circle","source":"s"},
+        \\ {"id":"c","type":"heatmap","source":"s"},
         \\ {"id":"f","type":"fill","source":"s",
         \\  "layout":{"fill-color":"#fff"},
         \\  "paint":{"fill-fancy":1,"fill-color":["match"]}}]}
     );
     defer st.deinit();
-    // circle layer skipped; fill layer kept
+    // heatmap layer skipped; fill layer kept
     try expectEqual(@as(usize, 1), st.layers.len);
     try expect(st.layer("c") == null);
     const f = st.layer("f").?;

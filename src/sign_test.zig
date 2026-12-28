@@ -84,6 +84,10 @@ fn noteOf(a: std.mem.Allocator, layout: []const u8) ![]const styles.Diagnostic {
 
 /// Draws the points `marks` with the layout and paint of `body`.
 fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
+    return drawKind(a, "symbol", body, marks);
+}
+
+fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []const Mark) !Drawn {
     const px = try a.alloc(u8, 16 * 8 * 4);
     @memset(px, 255);
     const ink = try a.alloc(u8, 18 * 24 * 4);
@@ -96,11 +100,14 @@ fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
 
     const values = try a.alloc(mvt.Value, marks.len);
     const features = try a.alloc(mvt.Feature, marks.len);
+    const line = std.mem.eql(u8, kind, "line");
     for (marks, 0..) |m, i| {
         values[i] = .{ .string = m.kind };
+        // A line goes 800 units to the east from its mark: 100 px.
+        const pts = [_]mvt.Point{ .{ .x = m.x, .y = m.y }, .{ .x = m.x + 800, .y = m.y } };
         features[i] = .{
-            .geom_type = .point,
-            .parts = try a.dupe([]const mvt.Point, &.{try a.dupe(mvt.Point, &.{.{ .x = m.x, .y = m.y }})}),
+            .geom_type = if (line) .linestring else .point,
+            .parts = try a.dupe([]const mvt.Point, &.{try a.dupe(mvt.Point, pts[0..if (line) 2 else 1])}),
             .tags = try a.dupe(u32, &.{ 0, @intCast(i) }),
         };
     }
@@ -112,8 +119,10 @@ fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
     }}) };
     const json = try std.mem.concat(a, u8, &.{
         \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
-        \\ "layers": [{"id": "l", "type": "symbol", "source": "s", "source-layer": "marks",
+        \\ "layers": [{"id": "l", "source": "s", "source-layer": "marks", "type": "
         ,
+        kind,
+        "\", ",
         body,
         "}]}",
     });
@@ -441,4 +450,78 @@ test "text-letter-spacing and text-transform change the letters" {
     try std.testing.expectEqualStrings("S\u{c3}O \u{17b}\u{d3}\u{141}W \u{411} \u{392} \u{df}\u{f7}\u{ff} \u{20ac}", &word);
     @import("layout/symbol.zig").changeCase(&word, false);
     try std.testing.expectEqualStrings("s\u{e3}o \u{17c}\u{f3}\u{142}w \u{431} \u{3b2} \u{df}\u{f7}\u{ff} \u{20ac}", &word);
+}
+
+/// The reach of the triangles of `color` around their point, px.
+fn reach(b: map.Built, color: [4]u8) struct { least: f32, most: f32, count: usize } {
+    var least: f32 = 1e9;
+    var most: f32 = 0;
+    var count: usize = 0;
+    for (b.vertices, b.paint) |v, p| {
+        if (!std.mem.eql(u8, &p.color, &color)) continue;
+        least = @min(least, std.math.hypot(v.ox, v.oy));
+        most = @max(most, std.math.hypot(v.ox, v.oy));
+        count += 1;
+    }
+    return .{ .least = least, .most = most, .count = count };
+}
+
+test "a circle layer draws a disc and its stroke on each point" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try drawKind(a, "circle",
+        \\"paint": {"circle-radius": ["match", ["get", "kind"], "can", 6, 3], "circle-color": "#ff0000", "circle-opacity": 0.4,
+        \\          "circle-stroke-width": 2, "circle-stroke-color": "#0000ff"}
+    , &one);
+    const disc = reach(d.built, .{ 255, 0, 0, 102 });
+    try expectApprox(@as(f32, 6), disc.most, 1e-3);
+    try expectApprox(@as(f32, 0), disc.least, 1e-3);
+    const ring = reach(d.built, .{ 0, 0, 255, 255 });
+    try expectApprox(@as(f32, 6), ring.least, 1e-3);
+    try expectApprox(@as(f32, 8), ring.most, 1e-3);
+    try expectEqual(d.built.vertices.len, disc.count + ring.count);
+    try expectEqual(d.built.vertices.len, d.built.paint.len);
+    try expectEqual(@as(usize, 1), d.built.ranges.len);
+    // The point is its place, and the edge of the tile cuts nothing off.
+    for (d.built.vertices) |v| try expectEqual(d.built.vertices[0].x, v.x);
+    try std.testing.expectEqualSlices(f32, &types.CLIP_NONE, &d.built.ranges[0].clip);
+
+    // The point of a neighbor draws from the tile of the neighbor alone.
+    const out = try drawKind(a, "circle", "\"paint\": {}", &.{ .{ .x = -8, .y = 1000 }, .{ .x = 4096, .y = 1000 }, .{ .x = 0, .y = 1000 } });
+    const in = try drawKind(a, "circle", "\"paint\": {}", &one);
+    try expectEqual(in.built.vertices.len, out.built.vertices.len);
+}
+
+test "a line with a pattern draws its image, and no plain line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const d = try drawKind(a, "line",
+        \\"paint": {"line-pattern": ["image", ["get", "kind"]], "line-width": 10, "line-opacity": 0.4}
+    , &.{.{ .x = 1000, .y = 1000, .kind = "cone" }});
+    try expectEqual(@as(usize, 0), d.built.vertices.len);
+    // The image is square, so 100 px have ten pieces of 10 px.
+    const pieces = d.of(.line);
+    try expectEqual(@as(usize, 60), pieces.len);
+    for (pieces) |q| try expect(q.u > 0.5 and q.u < 1);
+    for (d.built.quad_paint) |p| try expectEqual([4]u8{ 255, 255, 255, 102 }, p.color);
+    try expectEqual(types.Atlas.sprite, d.built.ranges[0].atlas);
+
+    // Without the image nothing draws, and the host learns its name.
+    const n = try drawKind(a, "line", "\"paint\": {\"line-pattern\": \"teeth\"}", &one);
+    try expectEqual(@as(usize, 0), n.built.ranges.len);
+    try std.testing.expectEqualStrings("teeth", n.built.missing_images[0]);
+}
+
+test "a line with a pattern that cannot be read does not draw as a plain line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const style = try styles.parse(arena.allocator(),
+        \\{"version": 8, "sources": {}, "layers": [{"id": "l", "type": "line", "source": "s", "paint": {"line-pattern": ["nonsense", 1]}}]}
+    );
+    try expectEqual(@as(usize, 0), style.layers.len);
+    try expect(style.diagnostics.len > 0);
 }

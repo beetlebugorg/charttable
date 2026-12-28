@@ -115,7 +115,7 @@ None of these draws on a map or runs in a build today. The list gives the direct
 
 **The spec**, in this order:
 
-1. `circle` layers, `geojson` sources, filters in the legacy syntax, `feature-state`, the `format` and `image` expressions, `line-pattern`, and transitions.
+1. `geojson` sources, filters in the legacy syntax, `feature-state`, and transitions.
 2. `fill-extrusion`, `heatmap`, terrain, `sky`, projections and the globe, and `image` and `video` sources.
 
 **The tests**: compare rendered maps with reference pictures.

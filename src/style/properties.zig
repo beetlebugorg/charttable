@@ -21,13 +21,14 @@ const eval_mod = @import("eval.zig");
 pub const Value = vals.Value;
 pub const Color = vals.Color;
 
-/// The five tier-1 layer types (spec `layers` § type). `circle`, `heatmap`,
-/// `fill-extrusion`, `hillshade`, `color-relief` are tier 2+.
+/// The layer types that draw (spec `layers` § type). `heatmap`,
+/// `fill-extrusion`, and `sky` do not.
 pub const LayerType = enum {
     background,
     fill,
     line,
     symbol,
+    circle,
     raster,
     /// Terrain from a raster-dem source. Both draw as a generated image per
     /// DEM tile, through the same path as any other raster.
@@ -160,6 +161,27 @@ pub const line_props = [_]Prop{
     // (5.8.0), but "the only way to create an array value is using
     // ["literal", [...]]" — arrays never derive from feature properties.
     .{ .name = "line-dasharray", .scope = .paint, .value_type = .{ .number_array = null }, .default = .null, .data_driven = true },
+    // resolvedImage, no printed default; disables line-color and
+    // line-dasharray; data-driven (0.49.0).
+    .{ .name = "line-pattern", .scope = .paint, .value_type = .image, .default = .null, .data_driven = true },
+};
+
+pub const circle_props = [_]Prop{
+    // No printed default; data-driven (1.2.0).
+    .{ .name = "circle-sort-key", .scope = .layout, .value_type = .number, .default = .null, .data_driven = true },
+    visibility_prop,
+    // "Defaults to 5", pixels, range [0, ∞); data-driven (0.18.0).
+    .{ .name = "circle-radius", .scope = .paint, .value_type = .number, .default = .{ .number = 5 }, .data_driven = true },
+    // "Defaults to \"#000000\""; data-driven (0.18.0).
+    .{ .name = "circle-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = true },
+    // "Defaults to 1", range [0, 1]; data-driven (0.20.0).
+    .{ .name = "circle-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
+    // "Defaults to 0", pixels, range [0, ∞); data-driven (0.29.0).
+    .{ .name = "circle-stroke-width", .scope = .paint, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    // "Defaults to \"#000000\""; data-driven (0.29.0).
+    .{ .name = "circle-stroke-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = true },
+    // "Defaults to 1", range [0, 1]; data-driven (0.29.0).
+    .{ .name = "circle-stroke-opacity", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
 };
 
 pub const symbol_props = [_]Prop{
@@ -276,6 +298,7 @@ pub fn table(t: LayerType) []const Prop {
         .fill => &fill_props,
         .line => &line_props,
         .symbol => &symbol_props,
+        .circle => &circle_props,
         .raster => &raster_props,
     };
 }

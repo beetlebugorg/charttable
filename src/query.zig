@@ -95,6 +95,7 @@ pub const Tile = struct {
 /// The properties the query reports, by layer type.
 const fill_props = [_][]const u8{ "fill-color", "fill-opacity", "fill-pattern", "fill-sort-key" };
 const line_props = [_][]const u8{ "line-color", "line-width", "line-dasharray", "line-pattern", "line-sort-key" };
+const circle_props = [_][]const u8{ "circle-color", "circle-opacity", "circle-radius", "circle-sort-key" };
 const symbol_props = [_][]const u8{
     "icon-image", "icon-rotate", "icon-size",       "text-field",
     "text-color", "text-size",   "symbol-sort-key",
@@ -104,7 +105,7 @@ const symbol_props = [_][]const u8{
 /// features, inside the layer list, if there is one.
 fn wanted(layer: *const styles.Layer, opts: Options) bool {
     switch (layer.kind) {
-        .fill, .line, .symbol => {},
+        .fill, .line, .symbol, .circle => {},
         else => return false,
     }
     const ids = opts.layers orelse return true;
@@ -179,11 +180,13 @@ pub fn run(
         const sort_name: []const u8 = switch (sl.kind) {
             .fill => "fill-sort-key",
             .line => "line-sort-key",
+            .circle => "circle-sort-key",
             else => "symbol-sort-key",
         };
         const names: []const []const u8 = switch (sl.kind) {
             .fill => &fill_props,
             .line => &line_props,
+            .circle => &circle_props,
             else => &symbol_props,
         };
 
@@ -209,6 +212,7 @@ pub fn run(
                         .linestring, .polygon => if (nearLine(f.parts, p, tol, f.geom_type == .polygon)) .line else continue,
                         else => continue,
                     },
+                    .circle => if (f.geom_type == .point and nearPoint(f.parts, p, tol)) .point else continue,
                     .symbol => if (placement_line) switch (f.geom_type) {
                         .linestring, .polygon => if (nearLine(f.parts, p, tol, f.geom_type == .polygon)) .line else continue,
                         else => continue,
@@ -643,7 +647,7 @@ test "query: every layer that draws at the point, in drawing order, evaluated" {
     // The JSON form.
     const json = try toJson(a, hits[2..3]);
     try testing.expectEqualStrings(
-        \\[{"layer":"coast","type":"line","index":3,"source-layer":"lines","id":null,"kind":"line","properties":{},"values":{"line-color":"#123456","line-width":3,"line-dasharray":[2,1],"line-sort-key":null}}]
+        \\[{"layer":"coast","type":"line","index":3,"source-layer":"lines","id":null,"kind":"line","properties":{},"values":{"line-color":"#123456","line-width":3,"line-dasharray":[2,1],"line-pattern":null,"line-sort-key":null}}]
     , json);
     const json0 = try toJson(a, hits[3..4]);
     try testing.expect(std.mem.indexOf(u8, json0, "\"icon-image\":\"BOYLAT13\"") != null);

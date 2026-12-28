@@ -24,7 +24,7 @@ No. The source type `geojson` is skipped. Convert the data to vector tiles, and 
 
 ## Can I add a marker?
 
-There is no function for a marker, and no `circle` layer. Put the point in a vector tile of a source that the host gives, and draw it with a symbol layer. [`charttable_geo_to_screen`](https://beetlebug.org/charttable/reference/charttable_geo_to_screen/) gives the position of a point in the view, so the app can also draw a marker over the map.
+There is no function for a marker. Put the point in a vector tile of a source that the host gives, and draw it with a symbol or a circle layer. [`charttable_geo_to_screen`](https://beetlebug.org/charttable/reference/charttable_geo_to_screen/) gives the position of a point in the view, so the app can also draw a marker over the map.
 
 ## Can I tilt the map?
 

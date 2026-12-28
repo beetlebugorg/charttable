@@ -415,13 +415,14 @@ uint32_t charttable_failed_tiles(charttable *);
  * none), "kind" ("point", "line" or "polygon"), "properties" (the feature's
  * tile properties) and "values" (the evaluated icon-image, icon-rotate,
  * icon-size, text-field, text-color, text-size, symbol-sort-key, line-color,
- * line-width, line-dasharray, line-sort-key, fill-color, fill-opacity,
+ * line-width, line-dasharray, line-pattern, line-sort-key, circle-color,
+ * circle-opacity, circle-radius, circle-sort-key, fill-color, fill-opacity,
  * fill-pattern and fill-sort-key that apply to the layer type). A color is
  * "#rrggbb", or "#rrggbbaa" when it is not opaque.
  *
- * A fill layer hits when a polygon contains the point. A line layer, and a
- * symbol layer, hit when their geometry is within `tolerance_px` (px at the
- * query zoom). The layer minzoom/maxzoom, filter and visibility apply.
+ * A fill layer hits when a polygon contains the point. A line layer, a circle
+ * layer, and a symbol layer hit when their geometry is within `tolerance_px`
+ * (px at the query zoom). The layer minzoom/maxzoom, filter and visibility apply.
  * Expressions see the fractional zoom; tiles come from floor(zoom), clamped
  * into each source's zoom band. There is no symbol placement and no
  * collision: a label the renderer hides is still a hit.

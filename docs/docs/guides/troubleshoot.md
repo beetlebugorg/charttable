@@ -44,10 +44,10 @@ To print one line for each update of a map that is not idle, set the environment
 
 | Diagnostic, or its start | Cause | Fix |
 |---|---|---|
-| `unsupported layer type "circle"` | charttable does not have the layer type. | Use another layer type. |
+| `unsupported layer type "heatmap"` | charttable does not have the layer type. | Use another layer type. |
 | `unsupported source type "geojson"` | charttable does not have the source type. | Give the data as vector tiles. |
 | `invalid filter expression` | The filter has the legacy syntax, or an error. The full layer goes. | Write the filter as an expression ([Filters](../style-support.md#filters)). |
-| `line-pattern is tier 2` | charttable has no line patterns. The full layer goes. | Remove `line-pattern`, and give the layer a color. |
+| `a line without its pattern would be a plain one` | The value of `line-pattern` is not a name or an expression. The full layer goes. | Correct the value. |
 | `invalid or unsupported expression` | The property gets its default. | See [Expressions](../style-support.md#expressions). |
 | `constant null does not match the property's number type` | The value is an object, such as a legacy function with `stops`. | Write `interpolate` or `step`. |
 | `feature-driven expression on a property without data-driven support` | The property has one value for the layer. | Make one layer for each value. |
