@@ -140,7 +140,7 @@ To draw an outline, add a `line` layer on the same source layer.
 | `symbol-placement` | Yes: `point`, `line`, and `line-center`. `point` draws on point features only. | No |
 | `symbol-spacing` | Yes | No |
 | `symbol-sort-key` | Yes, inside one tile | Yes |
-| `symbol-z-order` | No effect | No |
+| `symbol-z-order` | No effect. The topmost layer gets its space first, and a lower layer takes what is left. | No |
 | `symbol-avoid-edges` | Skipped | |
 
 ### Symbol: icons
@@ -163,7 +163,7 @@ To draw an outline, add a `line` layer on the same source layer.
 
 | Property | Support | Feature |
 |---|---|---|
-| `text-field` | Yes, for a string or a `format` expression. See the notes below. | Yes |
+| `text-field` | Yes, for a string or a `format` expression. `{name}` in a plain string is the value of that property. See the notes below. | Yes |
 | `text-size`, `text-color` | Yes | Yes |
 | `text-anchor`, `text-offset`, `text-max-width` | Yes | Yes |
 | `text-variable-anchor` | Yes. The label takes the first anchor where it is free. | No |
@@ -172,10 +172,10 @@ To draw an outline, add a `line` layer on the same source layer.
 | `text-line-height` | Yes | No |
 | `text-justify` | Yes. While it is not set, it is `auto`: the lines begin at the side of the anchor. | Yes |
 | `text-transform` | Yes, for Latin, Greek, and Cyrillic letters. | Yes |
-| `text-padding` | Yes. While it is not set, a label has no space around it. | No |
+| `text-padding` | Yes, 2 px while it is not set. | No |
 | `text-halo-width` | Yes | Yes |
 | `text-halo-color` | Yes, with one color for the layer. See the notes below. | No |
-| `text-allow-overlap` | Yes. It also lets the icons of the layer overlap. | No |
+| `text-allow-overlap` | Yes | No |
 | `text-overlap` | Yes. While it is not set, `text-allow-overlap` holds. | No |
 | `text-opacity` | Yes | Yes |
 | `text-rotation-alignment` | Yes | No |
@@ -188,8 +188,6 @@ To draw an outline, add a `line` layer on the same source layer.
 
 These rules of the text differ from the spec, and give no diagnostic:
 
-- **A number draws no text.** `["get", "depth"]` with a number draws no label. Write `["to-string", ["get", "depth"]]`.
-- **A token stays as it is.** `"{name}"` draws the characters of the token. Write `["get", "name"]`.
 - **A small digit is made from the normal one.** The sheet of glyphs can have no `₈` or `⁸`. Then the normal digit draws, smaller and at that height, and the host gets no missing glyph.
 - **A halo color with an expression on a feature** does not get the data of the feature. The layer has one halo color.
 - **The alpha of the halo color has no effect.** With no `text-halo-color`, the halo has the color of the background.

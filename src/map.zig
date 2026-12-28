@@ -337,10 +337,16 @@ pub const QuadFade = struct {
 pub const Assets = struct {
     sprite: ?*const sprites.Sprite = null,
     glyph_atlas: ?*const glyphs.GlyphAtlas = null,
-    /// The px that count as one em in the sheet of letters. Null takes the
-    /// number that each letter has, so a text has the size of the style. Set
-    /// this only for a style that was made for another size.
-    letter_em: ?f32 = null,
+    /// Lays out signs and names as charttable did before it followed the
+    /// standard here. Set it only for a style that was made for that:
+    /// - The lowest layer gets its space first. By the standard it is the
+    ///   topmost one, and a lower layer takes what is left.
+    /// - Each sheet of letters counts as one of 24 px for an em. By the
+    ///   standard a text has the size of the style, whatever its sheet has.
+    /// - A name is as high as its ink, and not as its lines.
+    /// - `text-allow-overlap` counts for the signs of the layer too.
+    /// - `text-padding` is 0 when the style has none, and not 2.
+    old_layout: bool = false,
 };
 
 /// Adapter: an MVT feature seen through the evaluator's Feature interface.
@@ -793,6 +799,12 @@ pub fn buildScene(
     return buildSceneWithRasters(arena, style, tiles, &.{}, view, assets);
 }
 
+/// The order of the style. The sort is stable, so the ranges of one layer stay
+/// as they came.
+fn byLayer(_: void, a: types.Range, b: types.Range) bool {
+    return a.paint_key < b.paint_key;
+}
+
 /// buildScene plus raster-source tiles. Raster layers draw in style order
 /// like everything else — the style decides whether the picture sits under
 /// the chart or over it, which is the whole reason it is a layer.
@@ -831,7 +843,13 @@ pub fn buildSceneWithRasters(
     var ctx = eval_mod.Context{ .zoom = view.zoom, .images = if (assets.sprite) |sp| spriteImages(sp) else null };
 
     const n_layers = style.layers.len;
-    for (style.layers, 0..) |*sl, layer_i| {
+    for (0..2 * n_layers) |step| {
+        // The signs come last, and from the top: the first one that asks for
+        // a space gets it. The ranges go back to the order of the style below.
+        const signs = step >= n_layers;
+        const layer_i = if (signs and !assets.old_layout) 2 * n_layers - 1 - step else step % n_layers;
+        const sl = &style.layers[layer_i];
+        if ((sl.kind == .symbol) != signs) continue;
         if (!view.layers.admits(sl.kind)) continue;
         if (sl.minzoom) |mz| {
             if (view.zoom < mz) continue;
@@ -927,13 +945,13 @@ pub fn buildSceneWithRasters(
                 .text_map_align = mapAligned(sl, "text-rotation-alignment", placement, arena, &ctx, &out.eval_errors),
                 .icon_overlap = overlapOf(sl, "icon-overlap", arena, &ctx, &out.eval_errors) orelse
                     if (boolProp(sl, "icon-allow-overlap", arena, &ctx, &out.eval_errors) or
-                        boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
+                        assets.old_layout and boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
                 .ignore_placement = boolProp(sl, "icon-ignore-placement", arena, &ctx, &out.eval_errors),
                 .text_overlap = overlapOf(sl, "text-overlap", arena, &ctx, &out.eval_errors) orelse
                     if (boolProp(sl, "text-allow-overlap", arena, &ctx, &out.eval_errors)) .always else .never,
                 .icon_optional = boolProp(sl, "icon-optional", arena, &ctx, &out.eval_errors),
                 .line_height_em = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-line-height").?, &ctx, .{ .number = 1.2 }, &out.eval_errors), 1.2), 0, 100)),
-                .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .{ .number = 0 }, &out.eval_errors), 0), 0, 1000)),
+                .text_padding = @floatCast(std.math.clamp(asNum(evalProp(arena, resolveProp(sl, "text-padding").?, &ctx, .{ .number = if (assets.old_layout) 0 else 2 }, &out.eval_errors), 2), 0, 1000)),
                 .halo = null,
             };
             if (sl.get("text-halo-color") != null) {
@@ -1295,6 +1313,7 @@ pub fn buildSceneWithRasters(
         }
     }
 
+    std.mem.sort(types.Range, ranges.items, {}, byLayer);
     out.vertices = verts.items;
     out.paint = paint.items;
     out.paint_hi = if (any_zoom_data) paint_hi.items else &.{};
@@ -1701,11 +1720,7 @@ pub fn concatScenes(arena: std.mem.Allocator, parts: []const ScenePart) !Built {
         if (b.width_zoom) out.width_zoom = true;
     }
 
-    std.mem.sort(types.Range, ranges.items, {}, struct {
-        fn lt(_: void, x: types.Range, y: types.Range) bool {
-            return x.paint_key < y.paint_key;
-        }
-    }.lt);
+    std.mem.sort(types.Range, ranges.items, {}, byLayer);
 
     out.vertices = verts.items;
     out.paint = paint.items;
@@ -1966,7 +1981,7 @@ fn layoutSymbolFeature(
         // ---- icon
         icon: {
             const nv = evalProp(arena, props.icon_image, ctx, .null, errors);
-            const name = eval_mod.imageName(nv) orelse break :icon;
+            const name = try fillNames(arena, props.icon_image, eval_mod.imageName(nv) orelse break :icon, ctx);
             if (name.len == 0) break :icon;
             const icon = (if (assets.sprite) |sp| sp.lookup(name) else null) orelse {
                 try missing.put(arena, try arena.dupe(u8, name), {});
@@ -2005,7 +2020,11 @@ fn layoutSymbolFeature(
         // ---- text
         if (assets.glyph_atlas) |ga| text: {
             const tv = evalProp(arena, props.text_field, ctx, .null, errors);
-            var text = try eval_mod.plainText(arena, tv) orelse break :text;
+            var text = try fillNames(arena, props.text_field, try eval_mod.plainText(arena, tv) orelse switch (tv) {
+                // `get` of a depth gives a number.
+                .number, .boolean => try tv.toString(arena),
+                else => break :text,
+            }, ctx);
             if (text.len == 0) break :text;
             const casing = evalProp(arena, props.text_transform, ctx, .null, errors);
             if (casing == .string and !std.mem.eql(u8, casing.string, "none")) {
@@ -2014,7 +2033,7 @@ fn layoutSymbolFeature(
                 text = own;
             }
             const size: f32 = @floatCast(asNum(evalProp(arena, props.text_size, ctx, .{ .number = 16 }, errors), 16));
-            var topts = symbol.TextOpts{ .size_px = size, .letter_em = assets.letter_em, .line_height_em = sc.sym.line_height_em };
+            var topts = symbol.TextOpts{ .size_px = size, .old = assets.old_layout, .line_height_em = sc.sym.line_height_em };
             const justify = evalProp(arena, props.text_justify, ctx, .null, errors);
             if (justify == .string) topts.justify = std.meta.stringToEnum(symbol.Justify, justify.string) orelse .auto;
             topts.max_width_em = @floatCast(asNum(evalProp(arena, props.text_max_width, ctx, .{ .number = 10 }, errors), 10));
@@ -2101,6 +2120,25 @@ fn layoutSymbolFeature(
         }
         if (icon_box) |box| try collider.record(box);
     }
+}
+
+/// The old form of a text: `{name}` in a plain string is the value of that
+/// property, and nothing when the feature has none.
+fn fillNames(arena: std.mem.Allocator, pv: styles.PropValue, text: []const u8, ctx: *eval_mod.Context) error{OutOfMemory}![]const u8 {
+    if (pv != .constant or pv.constant != .string) return text;
+    const f = ctx.feature;
+    var out: std.ArrayList(u8) = .empty;
+    var rest = text;
+    while (std.mem.indexOfScalar(u8, rest, '{')) |at| {
+        const end = std.mem.indexOfScalarPos(u8, rest, at, '}') orelse break;
+        try out.appendSlice(arena, rest[0..at]);
+        const v = f.get(rest[at + 1 .. end]);
+        if (v != .null) try out.appendSlice(arena, try v.toString(arena));
+        rest = rest[end + 1 ..];
+    }
+    if (rest.len == text.len) return text;
+    try out.appendSlice(arena, rest);
+    return out.items;
 }
 
 /// The parts of a ["format"] result as the layout takes them.

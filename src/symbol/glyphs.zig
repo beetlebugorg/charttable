@@ -49,13 +49,22 @@ pub const Glyph = struct {
     width: u32, // unpadded ink box, px
     height: u32,
     left: i32, // ink box left edge relative to the pen, px (sint32!)
-    top: i32, // ink box top relative to the baseline, px, y-up (sint32!)
+    top: i32, // ink box top above the line `rise` px over the baseline, y-up (sint32!)
     advance: u32, // pen advance, px
     em: f32 = fontnik_em_px, // px of one em in the sheet of this glyph
+    rise: f32 = fontnik_rise_px,
 };
 
 /// fontnik makes its glyphs at this size.
 pub const fontnik_em_px: f32 = 24;
+
+/// It counts the top of a glyph from the ascender of the font, which is not in
+/// the file. Renderers put that line 17 px over the middle of the line of text,
+/// and the baseline is half a capital under this middle.
+const fontnik_rise_px: f32 = 17 + 0.5 * cap_height_em * fontnik_em_px;
+
+/// The height of a capital letter, ems.
+pub const cap_height_em: f32 = 0.72;
 
 pub const Fontstack = struct {
     name: []const u8 = "",
@@ -257,7 +266,7 @@ pub const GlyphAtlas = struct {
         w: u32, // padded cell dims; 0 for metrics-only glyphs
         h: u32,
         left: i32,
-        top: i32,
+        top: f32, // above the baseline
         advance: u32,
         em: f32,
     };
@@ -392,6 +401,7 @@ pub const GlyphAtlas = struct {
                     .top = 0,
                     .advance = advance,
                     .em = @floatCast(em_px),
+                    .rise = 0,
                 });
                 added += 1;
                 continue;
@@ -424,6 +434,7 @@ pub const GlyphAtlas = struct {
                 .top = top,
                 .advance = advance,
                 .em = @floatCast(em_px),
+                .rise = 0,
             });
             added += 1;
         }
@@ -445,7 +456,7 @@ pub const GlyphAtlas = struct {
             .w = @floatFromInt(s.w),
             .h = @floatFromInt(s.h),
             .left = @floatFromInt(s.left),
-            .top = @floatFromInt(s.top),
+            .top = s.top,
             .advance = @floatFromInt(s.advance),
             .em = s.em,
         };
@@ -466,8 +477,9 @@ pub const GlyphAtlas = struct {
     }
 
     fn pack(self: *GlyphAtlas, g: Glyph) Error!Slot {
+        const top = @as(f32, @floatFromInt(g.top)) + g.rise;
         if (g.bitmap.len == 0) // metrics-only: no cell
-            return .{ .x = 0, .y = 0, .w = 0, .h = 0, .left = g.left, .top = g.top, .advance = g.advance, .em = g.em };
+            return .{ .x = 0, .y = 0, .w = 0, .h = 0, .left = g.left, .top = top, .advance = g.advance, .em = g.em };
 
         const w = g.width + 2 * buffer_px;
         const h = g.height + 2 * buffer_px;
@@ -489,7 +501,7 @@ pub const GlyphAtlas = struct {
         }
         self.pen_x += w + pad;
         self.row_h = @max(self.row_h, h);
-        return .{ .x = x, .y = y, .w = w, .h = h, .left = g.left, .top = g.top, .advance = g.advance, .em = g.em };
+        return .{ .x = x, .y = y, .w = w, .h = h, .left = g.left, .top = top, .advance = g.advance, .em = g.em };
     }
 
     fn grow(self: *GlyphAtlas, need: u32) Error!void {
@@ -623,7 +635,7 @@ test "atlas: pack, UV -> pixels, metrics-only glyph, RGBA expansion" {
     try testing.expectEqual(@as(f32, 10 + 6), m.w); // padded cell
     try testing.expectEqual(@as(f32, 12 + 6), m.h);
     try testing.expectEqual(@as(f32, -2), m.left);
-    try testing.expectEqual(@as(f32, 13), m.top);
+    try testing.expectEqual(@as(f32, 13) + fontnik_rise_px, m.top);
     try testing.expectEqual(@as(f32, 11), m.advance);
     const x: u32 = @intFromFloat(m.u0 * @as(f32, @floatFromInt(atlas.width)));
     const y: u32 = @intFromFloat(m.v0 * @as(f32, @floatFromInt(atlas.height)));

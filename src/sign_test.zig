@@ -33,7 +33,8 @@ const sheet_json = blk: {
     break :blk s ++ "}}";
 };
 
-const Mark = struct { x: i32, y: i32, kind: []const u8 = "" };
+/// With a `depth`, this number is the kind.
+const Mark = struct { x: i32, y: i32, kind: []const u8 = "", depth: ?f64 = null };
 
 const Drawn = struct {
     built: map.Built,
@@ -91,6 +92,11 @@ fn draw(a: std.mem.Allocator, body: []const u8, marks: []const Mark) !Drawn {
 /// Draws `marks` with a layer of the type `kind`. For "way" it is a symbol
 /// layer, and each mark a line with a corner.
 fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []const Mark) !Drawn {
+    return drawWith(a, false, kind, body, marks);
+}
+
+/// The same, with `Assets.old_layout` for `old`.
+fn drawWith(a: std.mem.Allocator, old: bool, kind: []const u8, body: []const u8, marks: []const Mark) !Drawn {
     const px = try a.alloc(u8, 16 * 8 * 4);
     @memset(px, 255);
     const ink = try a.alloc(u8, 18 * 24 * 4);
@@ -106,7 +112,7 @@ fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []c
     const way = std.mem.eql(u8, kind, "way");
     const line = way or std.mem.eql(u8, kind, "line");
     for (marks, 0..) |m, i| {
-        values[i] = .{ .string = m.kind };
+        values[i] = if (m.depth) |d| .{ .double = d } else .{ .string = m.kind };
         // A line goes 800 units to the east from its mark: 100 px.
         const pts = [_]mvt.Point{ .{ .x = m.x, .y = m.y }, .{ .x = m.x + 800, .y = m.y }, .{ .x = m.x + 800, .y = m.y + 400 } };
         features[i] = .{
@@ -141,7 +147,7 @@ fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []c
     return .{ .built = try map.buildScene(a, style, &.{.{ .id = id, .tile = &tile }}, .{
         .zoom = 10,
         .origin = .{ .x = rect.x0, .y = rect.y0 },
-    }, .{ .sprite = sprite, .glyph_atlas = atlas }) };
+    }, .{ .sprite = sprite, .glyph_atlas = atlas, .old_layout = old }) };
 }
 
 const one = [_]Mark{.{ .x = 1000, .y = 1000, .kind = "can" }};
@@ -467,9 +473,9 @@ test "a name has the size of the style, whatever size its sheet has" {
     _ = try atlas.addSdfSheet(
         \\{"em_px": 32, "glyphs": {"52": [0, 0, 1, 1, 0, -1, 1, 1, 1]}}
     , ink, 32, 32);
-    for ([_]?f32{ null, 24 }, [_]f32{ 40, 40.0 * 32.0 / 24.0 }) |letter_em, want| {
+    for ([_]bool{ false, true }, [_]f32{ 40, 40.0 * 32.0 / 24.0 }) |old, want| {
         var quads: std.ArrayList(types.Quad) = .empty;
-        const box = (try symbol.layoutText(a, "44", &atlas, .{ .size_px = 40, .anchor = .left, .letter_em = letter_em }, .{ .x = 0, .y = 0 }, &quads, null)).?;
+        const box = (try symbol.layoutText(a, "44", &atlas, .{ .size_px = 40, .anchor = .left, .old = old }, .{ .x = 0, .y = 0 }, &quads, null)).?;
         try expectApprox(want * 2, box.x1 - box.x0, 1e-3);
         try expectApprox(want, edges(quads.items, 0).x1 - edges(quads.items, 0).x0, 1e-3);
     }
@@ -642,4 +648,87 @@ test "a line with a pattern that cannot be read does not draw as a plain line" {
     );
     try expectEqual(@as(usize, 0), style.layers.len);
     try expect(style.diagnostics.len > 0);
+}
+
+/// Two layers on the same points: the layout of the lower and the upper one.
+fn pair(comptime low: []const u8, comptime up: []const u8) []const u8 {
+    return "\"layout\": {" ++ low ++ "}}, {\"id\": \"up\", \"type\": \"symbol\", \"source\": \"s\", \"source-layer\": \"marks\", \"layout\": {" ++ up ++ "}";
+}
+
+test "the topmost layer gets its space first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Only one of the two names has room: the upper one, with two letters.
+    const names = pair("\"text-field\": \"4\"", "\"text-field\": \"48\"");
+    try expectEqual(@as(usize, 12), (try draw(a, names, &one)).letters().len);
+    const old = try drawWith(a, true, "symbol", names, &one);
+    try expectEqual(@as(usize, 6), old.letters().len);
+
+    // A name gets its room before a sign under it, which goes...
+    const d = try draw(a, pair("\"icon-image\": \"can\"", "\"text-field\": \"48\""), &one);
+    try expectEqual(@as(usize, 0), d.signs().len);
+    try expectEqual(@as(usize, 12), d.letters().len);
+
+    // ...or draws anyway, when it may overlap, and still under the name.
+    const both = try draw(a, pair("\"icon-image\": \"can\", \"icon-overlap\": \"always\"", "\"text-field\": \"48\""), &one);
+    try expectEqual(@as(usize, 2), both.built.ranges.len);
+    try expectEqual(types.Kind.symbol, both.built.ranges[0].kind);
+    try expectEqual(types.Kind.text, both.built.ranges[1].kind);
+    try expect(both.signs()[0].depth > both.letters()[0].depth);
+}
+
+test "names that may overlap leave the rule of the signs as it is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "\"layout\": {\"icon-image\": \"can\", \"text-allow-overlap\": true}";
+    try expectEqual(@as(usize, 6), (try draw(a, body, &near)).signs().len);
+    try expectEqual(@as(usize, 12), (try drawWith(a, true, "symbol", body, &near)).signs().len);
+}
+
+test "a name in braces is the value of the feature" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const number = [_]Mark{.{ .x = 1000, .y = 1000, .kind = "48" }};
+
+    try expectEqual(@as(usize, 12), (try draw(a, "\"layout\": {\"text-field\": \"{kind}\"}", &number)).letters().len);
+    // No value is no letter, and a brace that does not close is a brace.
+    try expectEqual(@as(usize, 6), (try draw(a, "\"layout\": {\"text-field\": \"1{none}\"}", &number)).letters().len);
+    try expectEqual(@as(usize, 6), (try draw(a, "\"layout\": {\"text-field\": \"1{\"}", &number)).letters().len);
+    try expectEqual(@as(usize, 6), (try draw(a, "\"layout\": {\"icon-image\": \"{kind}\"}", &one)).signs().len);
+    // A number of the data is a text too.
+    const depth = [_]Mark{.{ .x = 1000, .y = 1000, .depth = 48 }};
+    try expectEqual(@as(usize, 12), (try draw(a, "\"layout\": {\"text-field\": [\"get\", \"kind\"]}", &depth)).letters().len);
+    try expectEqual(@as(usize, 12), (try draw(a, "\"layout\": {\"text-field\": \"{kind}\"}", &depth)).letters().len);
+    // An expression is not the old form.
+    const built = try draw(a, "\"layout\": {\"text-field\": [\"concat\", \"{\", [\"get\", \"kind\"], \"}\"]}", &number);
+    try expectEqual(@as(usize, 12), built.letters().len);
+}
+
+test "a name stands by its lines, and not by its ink" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 24 px: a line has 28.8 px, and the capital of 17.28 px is in its middle.
+    // The digit has 18 px of ink over the baseline.
+    const foot: f32 = 0.5 * (28.8 + 17.28) - 28.8;
+    const size = "\"layout\": {\"text-size\": 24, \"text-field\": \"4\"";
+    try expectApprox(foot, edges((try draw(a, size ++ ", \"text-anchor\": \"bottom\"}", &one)).letters(), 0).y1 - glyphs.buffer_px, 1e-3);
+    try expectApprox(foot + 14.4, edges((try draw(a, size ++ "}", &one)).letters(), 0).y1 - glyphs.buffer_px, 1e-3);
+    try expectApprox(foot + 28.8, edges((try draw(a, size ++ ", \"text-anchor\": \"top\"}", &one)).letters(), 0).y1 - glyphs.buffer_px, 1e-3);
+
+    // The space between the letters is not after the last one.
+    const e = (try draw(a, "\"layout\": {\"text-size\": 24, \"text-field\": \"48\", \"text-letter-spacing\": 1}", &one)).letters();
+    try expectApprox(@as(f32, -(15 + 24 + 15) / 2.0), edges(e, 0).x0 + glyphs.buffer_px, 1e-3);
+}
+
+test "the letters of a font file stand on the baseline" {
+    // The file counts from the ascender: a capital has 17 px of ink at 24 px,
+    // and its top is 8 px under that line.
+    const g = glyphs.Glyph{ .id = 'E', .bitmap = &.{}, .width = 10, .height = 17, .left = 0, .top = -8, .advance = 12 };
+    const top = @as(f32, @floatFromInt(g.top)) + g.rise;
+    try expectApprox(@as(f32, 17), top, 1);
 }

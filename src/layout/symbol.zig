@@ -296,8 +296,8 @@ pub const TextOpts = struct {
     justify: Justify = .auto,
     /// Spec text-line-height, ems.
     line_height_em: f32 = default_line_height_em,
-    /// The px of one em in the sheet, in place of what each glyph has.
-    letter_em: ?f32 = null,
+    /// The layout before the standard: see `Assets.old_layout` in map.zig.
+    old: bool = false,
 };
 
 /// With `auto` the lines begin at the side of the anchor.
@@ -323,9 +323,9 @@ pub const Run = struct {
 
 pub const Valign = enum { bottom, center, top };
 
-/// The height of a capital letter, ems. A smaller part of a line goes up by
-/// its difference in this height to stand at the top.
-const cap_height_em: f32 = 0.72;
+/// A smaller part of a line goes up by its difference in this height to stand
+/// at the top.
+const cap_height_em = glyphs.cap_height_em;
 
 /// A label with its parts. No parts is one part with the size of the label.
 const Label = struct {
@@ -333,7 +333,7 @@ const Label = struct {
     runs: []const Run = &.{},
     /// Spec text-letter-spacing, px after each letter.
     spacing: f32 = 0,
-    letter_em: ?f32 = null,
+    old: bool = false,
 
     /// The letters of `slice`, which lies inside `text`.
     fn letters(self: Label, slice: []const u8) Codepoints {
@@ -430,11 +430,11 @@ const Shaped = struct { m: glyphs.GlyphMetrics, scale: f32 = 1, up: f32 = 0 };
 /// The glyph of a letter. A chart writes the tenths of a depth as a small low
 /// digit, and most sheets of letters have none. 4.8 without its 8 is another
 /// depth, so the normal digit takes its place, smaller and lower.
-fn glyphOf(atlas: *const glyphs.GlyphAtlas, cp: u21, letter_em: ?f32) ?Shaped {
-    if (atlas.get(cp)) |m| return .{ .m = m, .scale = glyph_em_px / (letter_em orelse m.em) };
+fn glyphOf(atlas: *const glyphs.GlyphAtlas, cp: u21, old: bool) ?Shaped {
+    if (atlas.get(cp)) |m| return .{ .m = m, .scale = if (old) 1 else glyph_em_px / m.em };
     const small = smallDigit(cp) orelse return null;
     const m = atlas.get(small.digit) orelse return null;
-    return .{ .m = m, .scale = small_scale * (glyph_em_px / (letter_em orelse m.em)), .up = small.up };
+    return .{ .m = m, .scale = small_scale * @as(f32, if (old) 1 else glyph_em_px / m.em), .up = small.up };
 }
 
 /// The width of a space that no sheet has, ems. A letter that is missing takes
@@ -476,7 +476,7 @@ fn measureMore(m: *Metrics, label: Label, text: []const u8, atlas: *const glyphs
     var it = label.letters(text);
     while (it.next()) |cp| {
         const r = it.style();
-        const shaped = glyphOf(atlas, cp, label.letter_em) orelse {
+        const shaped = glyphOf(atlas, cp, label.old) orelse {
             m.width += glyph_em_px * (spaceOf(cp) orelse 0.5) * scale * r.scale + label.spacing;
             continue;
         };
@@ -490,6 +490,13 @@ fn measureMore(m: *Metrics, label: Label, text: []const u8, atlas: *const glyphs
             m.inked = true;
         }
     }
+}
+
+/// The ink of a line: its last letter has no space after it.
+fn trimmed(m: Metrics, label: Label) Metrics {
+    var t = m;
+    if (!label.old and m.width > label.spacing) t.width -= label.spacing;
+    return t;
 }
 
 /// Break `text` into display lines: hard breaks at "\n", then a greedy wrap
@@ -572,18 +579,19 @@ pub fn layoutText(
         var scan = Codepoints{ .text = text };
         while (scan.next()) |cp| {
             if (cp == '\n' or cp == ' ') continue;
-            if (glyphOf(atlas, cp, null) != null or spaceOf(cp) != null) continue;
+            if (glyphOf(atlas, cp, false) != null or spaceOf(cp) != null) continue;
             set.put(gpa, cp, {}) catch {};
         }
     }
 
     var lines: [max_lines][]const u8 = undefined;
-    const label = Label{ .text = text, .runs = opts.runs, .spacing = opts.letter_spacing_em * em, .letter_em = opts.letter_em };
+    const label = Label{ .text = text, .runs = opts.runs, .spacing = opts.letter_spacing_em * em, .old = opts.old };
     const n_lines = wrapLines(label, atlas, scale, opts.max_width_em * em, &lines);
     if (n_lines == 0) return null;
 
     var mets: [max_lines]Metrics = undefined;
-    // The baseline of each line under the first one, in line heights.
+    const lh = opts.line_height_em * em;
+    // The baseline of each line under the first one, px.
     var below: [max_lines]f32 = undefined;
     var scales: [max_lines]f32 = undefined;
     var any = false;
@@ -592,20 +600,20 @@ pub fn layoutText(
         scales[i] = label.lineScale(ln);
         // Each line is a box of its own height with the capitals in its
         // middle, so a small line keeps clear of a large one above it.
-        below[i] = if (i == 0) 0 else below[i - 1] + 0.5 * (scales[i - 1] + scales[i]) +
-            0.5 * cap_height_em / default_line_height_em * (scales[i] - scales[i - 1]);
-        mets[i] = measure(label, ln, atlas, scale);
+        below[i] = if (i == 0) 0 else below[i - 1] + 0.5 * (scales[i - 1] + scales[i]) * lh +
+            0.5 * cap_height_em * em * (scales[i] - scales[i - 1]);
+        mets[i] = trimmed(measure(label, ln, atlas, scale), label);
         if (mets[i].inked) any = true;
         widest = @max(widest, mets[i].width);
     }
     if (!any or widest <= 0) return null;
 
     // The block: first baseline at `ascent` below its top, each next one a
-    // line height further down.
-    const lh = opts.line_height_em * em;
-    const ascent = mets[0].ascent;
-    const descent = mets[n_lines - 1].descent;
-    const height = below[n_lines - 1] * lh + ascent + descent;
+    // line height further down. Its lines count whole, with or without ink.
+    const last = scales[n_lines - 1];
+    const ascent = if (opts.old) mets[0].ascent else 0.5 * scales[0] * (lh + cap_height_em * em);
+    const descent = if (opts.old) mets[n_lines - 1].descent else 0.5 * last * (lh - cap_height_em * em);
+    const height = below[n_lines - 1] + ascent + descent;
 
     // Anchor: where the anchor point sits ON the block.
     const top: f32 = switch (opts.anchor) {
@@ -629,7 +637,7 @@ pub fn layoutText(
             .right => -m.width,
             else => -m.width * 0.5,
         } + if (opts.justify == .auto) 0 else (widest - m.width) * (partOf(opts.justify) - partOf(side));
-        const dy: f32 = top + ascent + below[li] * lh;
+        const dy: f32 = top + ascent + below[li];
         box.x0 = @min(box.x0, dx);
         box.x1 = @max(box.x1, dx + m.width);
 
@@ -637,7 +645,7 @@ pub fn layoutText(
         var it = label.letters(ln);
         while (it.next()) |cp| {
             const r = it.style();
-            const shaped = glyphOf(atlas, cp, label.letter_em) orelse {
+            const shaped = glyphOf(atlas, cp, label.old) orelse {
                 pen += glyph_em_px * (spaceOf(cp) orelse 0.5) * scale * r.scale + label.spacing;
                 continue;
             };
