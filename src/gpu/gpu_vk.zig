@@ -2583,6 +2583,13 @@ pub const Gpu = struct {
     }
 };
 
+test "vulkan: a thin stroke of a small letter does not vanish" {
+    if (comptime c_vk.android) return error.SkipZigTest;
+    var g = Gpu.init(.{ .width = 8, .height = 8 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    try @import("letter_test.zig").run(&g, Uniforms);
+}
+
 test "vulkan: the letters of the host draw over its triangles" {
     if (comptime c_vk.android) return error.SkipZigTest;
     var g = Gpu.init(.{ .width = 64, .height = 64 }) catch return error.SkipZigTest;

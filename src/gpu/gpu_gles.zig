@@ -1455,6 +1455,12 @@ test "gles: a staged scene holds no GL object until it is adopted" {
     g.freeStagedScene(&sc);
 }
 
+test "gles: a thin stroke of a small letter does not vanish" {
+    var g = Gpu.init(.{ .width = 8, .height = 8 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    try @import("letter_test.zig").run(&g, Uniforms);
+}
+
 test "gles: pattern and sprite draws sample their textures" {
     var g = Gpu.init(.{ .width = 8, .height = 8 }) catch return error.SkipZigTest;
     defer g.deinit();

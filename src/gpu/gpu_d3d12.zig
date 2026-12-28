@@ -1833,6 +1833,13 @@ test "the vertex layouts match the scene contract" {
     try std.testing.expectEqual(@as(u32, 8), overlay_elems[1].AlignedByteOffset);
 }
 
+test "d3d12: a thin stroke of a small letter does not vanish" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    var g = Gpu.init(.{ .width = 8, .height = 8 }) catch return error.SkipZigTest;
+    defer g.deinit();
+    try @import("letter_test.zig").run(&g, Uniforms);
+}
+
 test "d3d12: the letters of the host draw over its triangles" {
     if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
     var g = Gpu.init(.{ .width = 64, .height = 64 }) catch return error.SkipZigTest;

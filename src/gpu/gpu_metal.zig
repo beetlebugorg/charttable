@@ -857,6 +857,13 @@ pub const Gpu = struct {
 // blended triangle through phase B, and a range whose zmax sits below the
 // frame's zoom culled by the shader gate. macOS-only (needs a Metal device).
 
+test "metal: a thin stroke of a small letter does not vanish" {
+    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+    var g = try Gpu.init(.{ .width = 8, .height = 8 });
+    defer g.deinit();
+    try @import("letter_test.zig").run(&g, Uniforms);
+}
+
 test "metal: the letters of the host draw over its triangles" {
     if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
     var g = try Gpu.init(.{ .width = 64, .height = 64 });

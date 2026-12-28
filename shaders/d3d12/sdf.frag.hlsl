@@ -1,5 +1,5 @@
-// SDF text: sample the signed-distance field (.r), antialias with the
-// screen-space derivative, tint by the paint stream. `weight` is the halo
+// SDF text: sample the signed-distance field (.r), antialias by the size of
+// a pixel in the glyph, tint by the paint stream. `weight` is the halo
 // width in SDF field units (0 = none); the halo renders in the color the
 // host stamped on the draw (u_color) -- the style's text-halo-color, or the
 // frame's effective background -- so night text is not trapped inside a
@@ -38,7 +38,12 @@ static const float SDF_EDGE = 191.0 / 255.0;
 
 float4 main(PSIn i) : SV_Target {
     float d = atlas.Sample(atlas_smp, i.uv).r;
-    float w = fwidth(d);
+    // One px of the glyph is 1/8 of the field. The derivative of the field itself
+    // is 0 where a thin stroke lies evenly on two pixels, and the stroke is gone.
+    float2 size;
+    atlas.GetDimensions(size.x, size.y);
+    float2 px = i.uv * size;
+    float w = 0.105 * sqrt(0.5 * (dot(ddx(px), ddx(px)) + dot(ddy(px), ddy(px))));
     float a = smoothstep(SDF_EDGE - w, SDF_EDGE + w, d);
     if (i.weight > 0.0) {
         float halo_a = smoothstep(SDF_EDGE - i.weight - w, SDF_EDGE - i.weight + w, d);

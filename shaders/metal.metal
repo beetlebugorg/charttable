@@ -266,8 +266,8 @@ fragment float4 sprite_frag(QuadOut in [[stage_in]],
     return c;
 }
 
-// SDF text: sample the signed-distance field (.r), antialias with the
-// screen-space derivative, tint by the PAINT stream. `weight` is the halo /
+// SDF text: sample the signed-distance field (.r), antialias by the size of
+// a pixel in the glyph, tint by the PAINT stream. `weight` is the halo /
 // embolden width in SDF field units (0 = none); the halo renders in the
 // color the host stamped on the draw (u.color) — the style's
 // text-halo-color, or the frame's effective background — so night text is not
@@ -284,7 +284,10 @@ fragment float4 sdf_frag(QuadOut in [[stage_in]],
                          texture2d<float> atlas [[texture(0)]],
                          sampler smp [[sampler(0)]]) {
     float d = atlas.sample(smp, in.uv).r;
-    float w = fwidth(d);
+    // One px of the glyph is 1/8 of the field. The derivative of the field itself
+    // is 0 where a thin stroke lies evenly on two pixels, and the stroke is gone.
+    float2 px = in.uv * float2(atlas.get_width(), atlas.get_height());
+    float w = 0.105 * sqrt(0.5 * (dot(dfdx(px), dfdx(px)) + dot(dfdy(px), dfdy(px))));
     float a = smoothstep(SDF_EDGE - w, SDF_EDGE + w, d);
     if (in.weight > 0.0) {
         float halo_a = smoothstep(SDF_EDGE - in.weight - w, SDF_EDGE - in.weight + w, d);
