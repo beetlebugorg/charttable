@@ -104,7 +104,7 @@ The column "Feature" tells if the value can depend on the data of a feature. In 
 | Property | Support | Feature |
 |---|---|---|
 | `fill-color` | Yes. A feature whose color fails or is null does not draw. | Yes |
-| `fill-opacity` | Yes for a color. No effect with `fill-pattern`. | Yes |
+| `fill-opacity` | Yes | Yes |
 | `fill-pattern` | Yes. A name with no image draws no fill. | Yes |
 | `fill-sort-key` | Yes, inside one tile | Yes |
 | `fill-antialias` | No effect. The edges have no antialiasing. | No |

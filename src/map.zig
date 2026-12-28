@@ -874,7 +874,7 @@ pub fn buildSceneWithRasters(
             .background => {
                 // The pattern disables the color, as in the style spec.
                 if (sl.get("background-pattern") != null) {
-                    const cell = patternFor(arena, sl, "background-pattern", &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
+                    const cell = patternFor(arena, sl, "background-pattern", 255, &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
                     if (cell == types.NO_PATTERN) continue;
                     try ranges.append(arena, .{
                         .first = @intCast(indices.items.len),
@@ -1124,7 +1124,7 @@ pub fn buildSceneWithRasters(
                             // name. An unresolvable name draws NOTHING: a
                             // flat polygon would bury the fills the hatch was
                             // meant to overlay (the bug the old skip hid).
-                            const want = patternFor(arena, sl, "fill-pattern", &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
+                            const want = patternFor(arena, sl, "fill-pattern", opacityOf(resolveProp(sl, "fill-opacity").?, arena, &ctx, &out.eval_errors), &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
                             if (want == types.NO_PATTERN) continue;
                             if (want != run_pattern and indices.items.len > run_first) {
                                 try ranges.append(arena, .{
@@ -1747,6 +1747,7 @@ fn patternFor(
     arena: std.mem.Allocator,
     sl: *const styles.Layer,
     prop: []const u8,
+    alpha: u8,
     ctx: *eval_mod.Context,
     assets: Assets,
     patterns: *std.ArrayList(types.PatternCell),
@@ -1755,20 +1756,27 @@ fn patternFor(
     errors: *usize,
 ) u32 {
     const name = strProp(sl, prop, arena, ctx, errors) orelse return types.NO_PATTERN;
-    if (name.len == 0) return types.NO_PATTERN;
-    if (ids.get(name)) |id| return id;
+    if (name.len == 0 or alpha == 0) return types.NO_PATTERN;
+    // One cell for each opacity: the pattern pipeline has no paint.
+    const key = if (alpha == 255) name else std.fmt.allocPrint(arena, "{s}\x00{d}", .{ name, alpha }) catch return types.NO_PATTERN;
+    if (ids.get(key)) |id| return id;
 
     const owned = arena.dupe(u8, name) catch return types.NO_PATTERN;
+    const own_key = if (alpha == 255) owned else key;
     var px_left = max_pattern_px;
     for (patterns.items) |p| px_left -|= @as(usize, p.w) * p.h;
     const cell = (if (assets.sprite) |sp| patternCell(arena, sp, name, px_left) else null) orelse {
         missing.put(arena, owned, {}) catch {};
-        ids.put(arena, owned, types.NO_PATTERN) catch {};
+        ids.put(arena, own_key, types.NO_PATTERN) catch {};
         return types.NO_PATTERN;
     };
+    if (alpha != 255) {
+        const rgba = @constCast(cell.rgba);
+        for (0..rgba.len / 4) |i| rgba[i * 4 + 3] = share(rgba[i * 4 + 3], alpha);
+    }
     const id: u32 = @intCast(patterns.items.len);
     patterns.append(arena, cell) catch return types.NO_PATTERN;
-    ids.put(arena, owned, id) catch {};
+    ids.put(arena, own_key, id) catch {};
     return id;
 }
 
@@ -3279,6 +3287,23 @@ test "buildScene: a pattern fill splits into one range per cell" {
     try std.testing.expectEqual(@as(usize, 4 * 4 * 4), built.patterns[0].rgba.len);
     try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, built.patterns[0].rgba[0..4]);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, built.patterns[1].rgba[0..4]);
+
+    // The opacity goes into the cell: the same image is two cells here.
+    var pale = try styles.parse(std.testing.allocator,
+        \\{"version": 8,
+        \\ "sources": {"chart": {"type": "vector", "tiles": ["x/{z}/{x}/{y}"]}},
+        \\ "layers": [{"id": "hatch", "type": "fill", "source": "chart",
+        \\   "source-layer": "areas", "paint": {"fill-pattern": "pat:water",
+        \\   "fill-opacity": ["case", ["==", ["get", "kind"], "water"], 0.2, 1]}}]}
+    );
+    defer pale.deinit();
+    const b1 = try buildScene(a, &pale, &.{.{ .id = id, .tile = &tile }}, .{
+        .zoom = 3,
+        .origin = .{ .x = rect.x0, .y = rect.y0 },
+    }, .{ .sprite = &sprite });
+    try std.testing.expectEqual(@as(usize, 2), b1.patterns.len);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 51 }, b1.patterns[0].rgba[0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, b1.patterns[1].rgba[0..4]);
 
     // An unresolvable name draws NOTHING rather than a flat polygon over the
     // fills the hatch was meant to decorate; the name surfaces for the host.
