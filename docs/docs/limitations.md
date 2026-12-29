@@ -9,7 +9,7 @@ This page lists what charttable does not do, and the known faults of the main br
 
 - **Layer types.** `heatmap`, `fill-extrusion`, and `sky` are skipped, with a diagnostic.
 - **Sources.** `geojson`, `image`, and `video` are skipped, with a diagnostic.
-- **Properties with no effect.** The parser accepts `background-opacity`, `fill-antialias`, `raster-opacity`, `symbol-z-order`, `text-font`, `text-halo-blur`, and `text-optional`, but the renderer does not use them. There is no diagnostic.
+- **Properties with no effect.** The parser accepts `fill-antialias`, `symbol-z-order`, `text-font`, `text-halo-blur`, and `text-optional`, but the renderer does not use them. There is no diagnostic.
 - **Legacy syntax.** The filters from before expressions and the property functions with `stops` do not work. A filter such as `["==", "class", "park"]` gives an empty layer with no diagnostic ([Filters](style-support.md#filters)).
 - **Images in a label.** An `image` between the parts of a `format` expression does not draw.
 

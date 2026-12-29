@@ -96,7 +96,7 @@ The column "Feature" tells if the value can depend on the data of a feature. In 
 | Property | Support | Feature |
 |---|---|---|
 | `background-color` | Yes | No |
-| `background-opacity` | No effect | No |
+| `background-opacity` | Yes. The ground below the lowest background is white. | No |
 | `background-pattern` | Yes. The image repeats over the whole view, and the layer draws no color. If the sprite does not have the image, the layer draws nothing. | No |
 
 ### Fill
@@ -195,7 +195,7 @@ These rules of the text differ from the spec, and give no diagnostic:
 
 | Property | Support | Feature |
 |---|---|---|
-| `raster-opacity` | No effect | No |
+| `raster-opacity` | Yes | No |
 | `raster-brightness-max` | Yes | No |
 | `raster-brightness-min`, `raster-contrast`, `raster-fade-duration`, `raster-hue-rotate`, `raster-resampling`, `raster-saturation` | Skipped | |
 

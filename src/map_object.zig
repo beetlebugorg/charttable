@@ -1009,7 +1009,7 @@ pub const Map = struct {
         const t = 1.0 - @as(f32, @floatFromInt(self.fade_left)) / @as(f32, @floatFromInt(FADE_UPDATES));
         for (b.fades) |fd| {
             const level: f32 = if (fd.dir == .in) t else 1.0 - t;
-            const a8: u8 = @intFromFloat(std.math.clamp(level, 0, 1) * 255.0 + 0.5);
+            const a8: u8 = @intFromFloat(std.math.clamp(level, 0, 1) * @as(f32, @floatFromInt(fd.alpha)) + 0.5);
             const end = @min(b.quad_paint.len, @as(usize, fd.first) + fd.count);
             for (b.quad_paint[fd.first..end]) |*qp| qp.color[3] = a8;
         }

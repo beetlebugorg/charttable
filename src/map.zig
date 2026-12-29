@@ -331,6 +331,8 @@ pub const QuadFade = struct {
     first: u32,
     count: u32,
     dir: RasterTile.Fade,
+    /// The alpha of the quads when the fade is at its strong end
+    alpha: u8 = 255,
 };
 
 /// Symbol assets for the build; without them symbol layers are skipped.
@@ -786,6 +788,30 @@ fn coverView(zoom: f64, depth: f32) [3]types.Vertex {
     return out;
 }
 
+/// Add the triangle of coverView in one color.
+fn coverWith(
+    arena: std.mem.Allocator,
+    color: [4]u8,
+    cover: [3]types.Vertex,
+    verts: *std.ArrayList(types.Vertex),
+    indices: *std.ArrayList(u32),
+    paint: *std.ArrayList(types.PaintVertex),
+    paint_hi: *std.ArrayList(types.PaintVertex),
+) !void {
+    const first: u32 = @intCast(verts.items.len);
+    try verts.appendSlice(arena, &cover);
+    try indices.appendSlice(arena, &.{ first, first + 1, first + 2 });
+    // The streams of color stay parallel to the vertices.
+    try paint.appendNTimes(arena, .{ .color = color }, cover.len);
+    try paint_hi.appendNTimes(arena, .{ .color = color }, cover.len);
+}
+
+/// Whether nothing but plain backgrounds is in these layers.
+fn isGround(below: []const styles.Layer) bool {
+    for (below) |*l| if (l.kind != .background or l.get("background-pattern") != null) return false;
+    return true;
+}
+
 /// Build one scene from the style and the offered tiles.
 ///
 /// `arena` owns the output (reset it per rebuild). Tiles the style never
@@ -873,8 +899,9 @@ pub fn buildSceneWithRasters(
         switch (sl.kind) {
             .background => {
                 // The pattern disables the color, as in the style spec.
+                const opacity: f32 = @floatCast(std.math.clamp(numProp(arena, sl, "background-opacity", &ctx, 1, &out.eval_errors), 0, 1));
                 if (sl.get("background-pattern") != null) {
-                    const cell = patternFor(arena, sl, "background-pattern", 255, &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
+                    const cell = patternFor(arena, sl, "background-pattern", @intFromFloat(@round(opacity * 255)), &ctx, assets, &patterns, &pattern_ids, &missing, &out.eval_errors);
                     if (cell == types.NO_PATTERN) continue;
                     try ranges.append(arena, .{
                         .first = @intCast(indices.items.len),
@@ -884,22 +911,36 @@ pub fn buildSceneWithRasters(
                         .kind = .pattern,
                         .prim = .triangles,
                     });
-                    const first: u32 = @intCast(verts.items.len);
-                    for (coverView(view.zoom, layerDepth(layer_i, n_layers)), 0..) |v, i| {
-                        try verts.append(arena, v);
-                        try indices.append(arena, first + @as(u32, @intCast(i)));
-                        // The streams of color stay parallel. The pattern
-                        // pipeline does not read them.
-                        try paint.append(arena, .{ .color = .{ 255, 255, 255, 255 } });
-                        try paint_hi.append(arena, .{ .color = .{ 255, 255, 255, 255 } });
-                    }
+                    // The pattern pipeline does not read the color.
+                    try coverWith(arena, .{ 255, 255, 255, 255 }, coverView(view.zoom, layerDepth(layer_i, n_layers)), &verts, &indices, &paint, &paint_hi);
                     continue;
                 }
                 if (resolveProp(sl, "background-color")) |pv| {
                     const v = evalProp(arena, pv, &ctx, .null, &out.eval_errors);
-                    if (asColor(v)) |c| {
-                        out.background = c;
-                        out.background_set = true;
+                    if (asColor(v)) |color| {
+                        var c = color;
+                        c.a = std.math.clamp(c.a * opacity, 0, 1);
+                        // The lowest layers are the ground itself, and it is white where
+                        // they let light through. One above another layer is drawn.
+                        if (isGround(style.layers[0..layer_i])) {
+                            const under = if (out.background_set) out.background else Color{ .r = 1, .g = 1, .b = 1, .a = 1 };
+                            out.background = .{
+                                .r = under.r + (c.r - under.r) * c.a,
+                                .g = under.g + (c.g - under.g) * c.a,
+                                .b = under.b + (c.b - under.b) * c.a,
+                                .a = 1,
+                            };
+                            out.background_set = true;
+                        } else if (c.a > 0) {
+                            try ranges.append(arena, .{
+                                .first = @intCast(indices.items.len),
+                                .count = 3,
+                                .paint_key = @intCast(layer_i),
+                                .kind = .area,
+                                .prim = .triangles,
+                            });
+                            try coverWith(arena, c.rgba8(), coverView(view.zoom, layerDepth(layer_i, n_layers)), &verts, &indices, &paint, &paint_hi);
+                        }
                     }
                 }
                 continue;
@@ -916,7 +957,8 @@ pub fn buildSceneWithRasters(
                     .number => |n| bright = n,
                     else => {},
                 };
-                try layoutRasterLayer(arena, sl, layer_i, rasters, view, bright, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges);
+                const opacity = numProp(arena, sl, "raster-opacity", &ctx, 1, &out.eval_errors);
+                try layoutRasterLayer(arena, sl, layer_i, rasters, view, bright, opacity, layerDepth(layer_i, n_layers), &quads, &quad_paint, &fades, &patterns, &ranges);
                 continue;
             },
         }
@@ -1527,6 +1569,7 @@ fn layoutRasterLayer(
     view: View,
     /// raster-brightness-max: each color of the picture times this.
     bright: f64,
+    opacity: f64,
     depth: f32,
     quads: *std.ArrayList(types.Quad),
     quad_paint: *std.ArrayList(types.PaintVertex),
@@ -1536,6 +1579,7 @@ fn layoutRasterLayer(
 ) !void {
     const want_source = sl.source orelse return;
     const lum: u8 = @intFromFloat(@round(std.math.clamp(bright, 0, 1) * 255));
+    const full: u8 = @intFromFloat(@round(std.math.clamp(opacity, 0, 1) * 255));
     for (rasters) |rt| {
         if (!std.mem.eql(u8, rt.source, want_source)) continue;
         if (rt.w == 0 or rt.h == 0) continue;
@@ -1555,7 +1599,7 @@ fn layoutRasterLayer(
         const uvs = [4][2]f32{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } };
         const order = [6]u8{ 0, 1, 2, 0, 2, 3 };
         // A fading-in tile STARTS invisible (see layoutDemLayer).
-        const alpha: u8 = if (rt.fade == .in) 0 else 255;
+        const alpha: u8 = if (rt.fade == .in) 0 else full;
         try quads.ensureUnusedCapacity(arena, 6);
         try quad_paint.ensureUnusedCapacity(arena, 6);
         for (order) |ci| {
@@ -1576,7 +1620,7 @@ fn layoutRasterLayer(
             });
             quad_paint.appendAssumeCapacity(.{ .color = .{ lum, lum, lum, alpha } });
         }
-        if (rt.fade != .none) try fades.append(arena, .{ .first = first, .count = 6, .dir = rt.fade });
+        if (rt.fade != .none) try fades.append(arena, .{ .first = first, .count = 6, .dir = rt.fade, .alpha = full });
         try ranges.append(arena, .{
             .first = first,
             .count = 6,
@@ -3086,6 +3130,32 @@ test "buildSceneWithRasters: fade roles bake start alphas and record spans" {
     try std.testing.expectEqual(@as(u8, 0), b.quad_paint[6].color[3]);
     // The unmarked tile is plain opaque and in no span.
     try std.testing.expectEqual(@as(u8, 255), b.quad_paint[12].color[3]);
+}
+
+test "the opacity of a background and of a picture" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const img = try a.alloc(u8, 4 * 4 * 4);
+    @memset(img, 200);
+    const rasters = [_]RasterTile{.{ .id = .{ .z = 13, .x = 100, .y = 200 }, .source = "photo", .w = 4, .h = 4, .rgba = img, .fade = .in }};
+    const style = try styles.parse(a,
+        \\{"version": 8, "sources": {"photo": {"type": "raster", "tiles": ["x/{z}/{x}/{y}"]}}, "layers": [
+        \\ {"id": "a", "type": "background", "paint": {"background-color": "#ff0000", "background-opacity": 0.4}},
+        \\ {"id": "b", "type": "background", "paint": {"background-color": "#0000ff", "background-opacity": 0.5}},
+        \\ {"id": "c", "type": "raster", "source": "photo", "paint": {"raster-opacity": 0.4}},
+        \\ {"id": "d", "type": "background", "paint": {"background-color": "#00ff00", "background-opacity": 0.6}}]}
+    );
+    const b = try buildSceneWithRasters(a, &style, &.{}, &rasters, .{ .zoom = 13, .origin = .{ .x = 0, .y = 0 } }, .{});
+    // White, then red over it, then blue over that: one opaque ground
+    try std.testing.expectEqual([4]u8{ 128, 77, 204, 255 }, b.background.rgba8());
+    // The picture ends at its own opacity, and not at a full one.
+    try std.testing.expectEqual(@as(u8, 0), b.quad_paint[0].color[3]);
+    try std.testing.expectEqual(@as(u8, 102), b.fades[0].alpha);
+    // The last background lies over the picture, so it is drawn.
+    try std.testing.expectEqual(@as(usize, 2), b.ranges.len);
+    try std.testing.expectEqual(types.Kind.area, b.ranges[1].kind);
+    try std.testing.expectEqual([4]u8{ 0, 255, 0, 153 }, b.paint[0].color);
 }
 
 test "buildSceneWithRasters: raster-brightness-max dims the colors and not the alpha" {
