@@ -1590,10 +1590,12 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
         \\ "layers": [{"id": "p", "type": "raster", "source": "photo"}]}
     ;
     Host.main_thread = std.Thread.getCurrentId();
-    const Case = struct { size: u32, tile: Host.Tile = .good, decoder: bool = true, draws: bool = false };
+    const Case = struct { size: u32, tile: Host.Tile = .good, decoder: bool = true, draws: bool = false, early: bool = false };
     for ([_]Case{
         .{ .size = 256, .draws = true },
         .{ .size = 512, .draws = true },
+        // The source comes before the style that says what it is.
+        .{ .size = 256, .draws = true, .early = true },
         .{ .size = 256, .tile = .cut },
         .{ .size = 256, .tile = .no_pixels },
         .{ .size = caches.Decoder.max_dim + 1 },
@@ -1606,9 +1608,10 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
         var size = case.size;
         if (case.decoder) try testing.expectEqual(OK, charttable_set_tile_decoder(h, Host.decode, &size));
         try testing.expectEqual(OK, charttable_resize(h, 256, 256));
-        try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
         charttable_set_resource_provider(h, Host.onResource, null);
-        try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
+        if (case.early) try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
+        try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
+        if (!case.early) try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
         try testing.expectEqual(ERR_SOURCE, charttable_set_tile_decoder(h, null, null));
         var v = View{ .lon = -76.4767, .lat = 38.9763, .zoom = 14 };
         charttable_set_view(h, &v);

@@ -215,6 +215,8 @@ pub const DrawnView = struct {
 const Bound = struct {
     name: []const u8,
     index: usize,
+    /// The host answers for its tiles. It must live as long as the name is bound.
+    provider: ?*providers.Provider = null,
 };
 
 pub const Map = struct {
@@ -449,6 +451,7 @@ pub const Map = struct {
         if (self.style) |*s| s.deinit();
         self.style = parsed;
         self.style_generation += 1;
+        try self.restyleProviders();
         // The picture has the old style, such as another safety contour or the
         // colors of the day, so it does not wait long for its tiles.
         self.scene_holes = true;
@@ -475,6 +478,7 @@ pub const Map = struct {
         self.waitForBuild(); // the worker reads cache.sources
         for (self.bound.items) |*b| {
             if (std.mem.eql(u8, b.name, name)) {
+                b.provider = null;
                 self.cache.replaceSource(b.index, src);
                 self.dirty = true;
                 return b.index;
@@ -657,21 +661,59 @@ pub const Map = struct {
     /// provider must outlive the Map; its tiles arrive asynchronously and
     /// park until they do.
     pub fn bindProvider(self: *Map, name: []const u8, p: *providers.Provider) !usize {
-        if (self.style) |*s| {
-            if (s.sources.get(name)) |src| switch (src) {
-                .vector => |v| {
-                    p.encoding = caches.Encoding.parse(v.encoding);
-                    p.kind = .vector;
-                    p.maxzoom = @intFromFloat(std.math.clamp(v.maxzoom, 0, 22));
-                },
-                .raster => |r| {
-                    p.kind = .raster;
-                    p.maxzoom = @intFromFloat(std.math.clamp(r.maxzoom, 0, 22));
-                    p.tile_size = @intFromFloat(std.math.clamp(r.tile_size, 64, 4096));
-                },
-            };
+        self.styleProvider(name, p);
+        const i = try self.bindSource(name, p.source());
+        for (self.bound.items) |*b| if (b.index == i) {
+            b.provider = p;
+        };
+        return i;
+    }
+
+    /// The style says what a source of its name is.
+    fn styleProvider(self: *const Map, name: []const u8, p: *providers.Provider) void {
+        const s = &(self.style orelse return);
+        switch (s.sources.get(name) orelse return) {
+            .vector => |v| {
+                p.encoding = caches.Encoding.parse(v.encoding);
+                p.kind = .vector;
+                p.maxzoom = @intFromFloat(std.math.clamp(v.maxzoom, 0, 22));
+            },
+            .raster => |r| {
+                p.kind = .raster;
+                p.maxzoom = @intFromFloat(std.math.clamp(r.maxzoom, 0, 22));
+                p.tile_size = @intFromFloat(std.math.clamp(r.tile_size, 64, 4096));
+            },
         }
-        return self.bindSource(name, p.source());
+    }
+
+    /// A source can come before the style, and then the style says only now what it is.
+    fn restyleProviders(self: *Map) !void {
+        var i: usize = 0;
+        while (i < self.bound.items.len) {
+            const b = self.bound.items[i];
+            const p = b.provider orelse {
+                i += 1;
+                continue;
+            };
+            const was = p.source();
+            self.styleProvider(b.name, p);
+            const now = p.source();
+            if (was.kind == now.kind) {
+                i += 1;
+                if (was.encoding != now.encoding) {
+                    self.cache.refreshSource(b.index, now);
+                } else if (was.maxzoom != now.maxzoom or was.tile_size != now.tile_size) {
+                    self.cache.replaceSource(b.index, now);
+                }
+                continue;
+            }
+            // Its tiles were read as the other kind. The new entry comes last in the
+            // list, and it has the kind of the style already.
+            const name = try self.gpa.dupe(u8, b.name);
+            defer self.gpa.free(name);
+            self.unbindSource(name);
+            _ = try self.bindProvider(name, p);
+        }
     }
 
     /// Symbol assets. Changing them re-lays-out (an icon that was missing may

@@ -241,7 +241,7 @@ int charttable_add_source_provided(charttable *, const char *name);
  * z12 must say so: above its maxzoom the map draws the tiles of maxzoom, and
  * the default 22 makes the map ask for tiles you can only 404. When the style
  * has a source of this name, its type, encoding and maxzoom replace the values
- * here. A zeroed struct has maxzoom 0: pass NULL for the default. */
+ * here, whether the style or the source comes first. A zeroed struct has maxzoom 0: pass NULL for the default. */
 typedef struct {
     uint32_t kind;     /* 0 vector, 1 raster (PNG or WebP bytes, or
                         * what charttable_set_tile_decoder reads) */
