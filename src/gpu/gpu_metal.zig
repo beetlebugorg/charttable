@@ -661,7 +661,7 @@ pub const Gpu = struct {
             // overhang two neighbours share must not blend twice
             // (scene.CLIP_NONE). Quads are set to CLIP_NONE and draw
             // unclipped.
-            uu.clip_rect = d.clip;
+            uu = uu.moved(d);
             switch (d.prim) {
                 .triangles => {
                     if (!tris_ready) continue;

@@ -117,12 +117,16 @@ To draw an outline, add a `line` layer on the same source layer.
 | Property | Support | Feature |
 |---|---|---|
 | `line-color` | Yes. A feature whose color fails or is null does not draw. | Yes |
-| `line-opacity`, `line-width` | Yes | Yes |
+| `line-opacity` | Yes | Yes |
+| `line-width` | Yes. A line thinner than 1 px is 1 px wide and paler. | Yes |
 | `line-dasharray` | Yes | Yes |
 | `line-cap`, `line-join` | Yes | Yes |
 | `line-sort-key` | Yes, inside one tile | Yes |
-| `line-pattern` | Yes. The image has the height of `line-width` and repeats along the line. A name with no image draws no line. | Yes |
-| `line-blur`, `line-gap-width`, `line-gradient`, `line-miter-limit`, `line-offset`, `line-round-limit`, `line-translate`, `line-translate-anchor` | Skipped | |
+| `line-pattern` | Yes. The image has the height of `line-width` and repeats along the line, with its top at the right side of the way. A name with no image draws no line. | Yes |
+| `line-blur`, `line-gap-width`, `line-offset` | Yes. A line with `line-pattern` does not take them. | Yes |
+| `line-miter-limit`, `line-round-limit` | Yes | No |
+| `line-translate`, `line-translate-anchor` | Yes | No |
+| `line-gradient` | Skipped | |
 
 ### Circle
 

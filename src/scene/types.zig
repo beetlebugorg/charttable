@@ -102,9 +102,18 @@ pub const Vertex = extern struct {
     /// WSCALE_FLAT (the offsets don't move) is the value for everything
     /// that is not a zoom-curve line width.
     wscale_q: u8 = WSCALE_FLAT,
-    _pad: [2]u8 = .{ 0, 0 },
+    /// How much of its opacity this vertex lacks: 0 for all of it, 255 for nothing
+    /// left. A soft edge goes from 0 to 255, and a line that is thinner than a pixel
+    /// is paler. See fadeQ.
+    fade_q: u8 = 0,
+    _pad: u8 = 0,
     depth: f32, // paint-order depth in (0,1): later paint = smaller
 };
+
+/// Vertex.fade_q for a share of the full opacity.
+pub fn fadeQ(strength: f64) u8 {
+    return @intFromFloat(@round((1 - std.math.clamp(strength, 0, 1)) * 255));
+}
 
 /// wscale_q for "the offset does not vary with zoom".
 pub const WSCALE_FLAT: u8 = 128;
@@ -240,9 +249,13 @@ pub const Range = extern struct {
     /// background — right for a chart (S-52 halos ARE the background) and the
     /// only sane default for a style that sets no text-halo-color.
     halo: [4]u8 = .{ 0, 0, 0, 0 },
+    /// How far the whole range moves, reference px, right and down. The move turns with
+    /// the map, or stays with FLAG_SHIFT_SCREEN. Its clip moves too.
+    shift: [2]f32 = .{ 0, 0 },
 
     pub const FLAG_OPAQUE: u8 = 1 << 0;
     pub const FLAG_HALO: u8 = 1 << 1;
+    pub const FLAG_SHIFT_SCREEN: u8 = 1 << 2;
 };
 
 /// Per-frame host state the batch classification depends on. Zero-init is
@@ -267,12 +280,15 @@ pub const Draw = extern struct {
     prim: Prim,
     pipeline: Pipeline,
     atlas: Atlas, // AFTER the missing-tier fallback
-    _pad: u8 = 0,
+    /// 1 when `shift` stays with the screen, and does not turn with the map.
+    shift_screen: u8 = 0,
     pattern: u32, // look up YOUR cell texture; derive cell_px from its size
     color: [4]f32, // the uniform's color (halo on SDF draws)
     /// Copied into Uniforms.clip_rect. The batcher resolves it, so a backend
     /// does not look it up.
     clip: [4]f32 = CLIP_NONE,
+    /// Range.shift. A backend draws with Uniforms.moved.
+    shift: [2]f32 = .{ 0, 0 },
 };
 
 /// The per-draw uniform block the shaders read, byte for byte. The layout is
@@ -309,6 +325,22 @@ pub const Uniforms = extern struct {
     /// The tile a triangle draw belongs to, in the scene frame: (x0, y0, x1,
     /// y1). The fragment stage drops fragments outside it. See CLIP_NONE.
     clip_rect: [4]f32 = CLIP_NONE,
+
+    /// The block for one draw: its clip, and its place when it is moved. The move is in
+    /// the matrix, so the clip moves with it and no shader knows of it.
+    pub fn moved(u: Uniforms, d: Draw) Uniforms {
+        var out = u;
+        out.clip_rect = d.clip;
+        if (d.shift[0] == 0 and d.shift[1] == 0) return out;
+        const s: f32 = if (d.shift_screen != 0) 0 else u.rot_sin;
+        const c: f32 = if (d.shift_screen != 0) 1 else u.rot_cos;
+        const by = [2]f32{ d.shift[0] * c - d.shift[1] * s, d.shift[0] * s + d.shift[1] * c };
+        for (by, u.px_to_clip, 0..) |px, to_clip, i|
+            for (0..4) |col| {
+                out.mvp[col * 4 + i] += px * to_clip * u.size_scale * u.mvp[col * 4 + 3];
+            };
+        return out;
+    }
 };
 
 /// The clip_rect that admits every fragment.
@@ -331,7 +363,7 @@ comptime {
     std.debug.assert(@sizeOf(Vertex) == 28);
     std.debug.assert(@sizeOf(Quad) == 40);
     std.debug.assert(@sizeOf(PaintVertex) == 4);
-    std.debug.assert(@sizeOf(Range) == 40);
+    std.debug.assert(@sizeOf(Range) == 48);
     std.debug.assert(@sizeOf(Uniforms) == 144);
     std.debug.assert(@offsetOf(Uniforms, "color") == 96);
     std.debug.assert(@offsetOf(Uniforms, "anchor_px") == 112);

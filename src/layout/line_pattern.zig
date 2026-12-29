@@ -159,6 +159,11 @@ fn segment(
     const span = t[1] * len - start;
     const ahead = @mod(phase + start, period);
     if (!(span > 0) or !std.math.isFinite(span) or !std.math.isFinite(ahead)) return;
+    // The first and the last half point of the image have one color each, or they
+    // take color from the image beside it in the sheet. A small one is left out: the
+    // rest of the image is then a little longer, by less than half a px.
+    const half_point = 0.5 / @as(f64, @floatFromInt(opts.icon.w));
+    const edge = if (half_point * period < 0.25 or opts.icon.w < 2) 0 else half_point;
     var at: f64 = 0;
     var cycle: f64 = 0;
     while (at < span and left.* > 0) : (cycle += 1) {
@@ -170,20 +175,31 @@ fn segment(
         }
         const t0 = if (at == 0) t[0] else t[0] + (t[1] - t[0]) * (at / span);
         const t1 = if (next == span) t[1] else t[0] + (t[1] - t[0]) * (next / span);
-        // Only the ends of the segment itself are corners.
-        const s0 = if (t0 <= 0) from else side;
-        const s1 = if (t1 >= 1) to else side;
-        try piece(gpa, .{
-            .{ .x = a.x + (b.x - a.x) * t0, .y = a.y + (b.y - a.y) * t0 },
-            .{ .x = a.x + (b.x - a.x) * t1, .y = a.y + (b.y - a.y) * t1 },
-        }, .{ s0, s1 }, .{ (at + ahead) / period - cycle, (next + ahead) / period - cycle }, opts, quads);
-        left.* -= 1;
+        const part = [2]f64{ (at + ahead) / period - cycle, (next + ahead) / period - cycle };
+        // The bounds of the parts of the image, and what it has at each of them
+        const cuts = [4]f64{ 0, edge, 1 - edge, 1 };
+        for (cuts[1..], cuts[0..3]) |hi, lo| {
+            const from_u = @max(lo, part[0]);
+            const to_u = @min(hi, part[1]);
+            if (!(to_u > from_u) or left.* == 0) continue;
+            const k0 = if (from_u == part[0]) t0 else t0 + (t1 - t0) * (from_u - part[0]) / (part[1] - part[0]);
+            const k1 = if (to_u == part[1]) t1 else t0 + (t1 - t0) * (to_u - part[0]) / (part[1] - part[0]);
+            // Only the ends of the segment itself are corners.
+            const s0 = if (k0 <= 0) from else side;
+            const s1 = if (k1 >= 1) to else side;
+            try piece(gpa, .{
+                .{ .x = a.x + (b.x - a.x) * k0, .y = a.y + (b.y - a.y) * k0 },
+                .{ .x = a.x + (b.x - a.x) * k1, .y = a.y + (b.y - a.y) * k1 },
+            }, .{ s0, s1 }, .{ from_u, to_u }, edge, opts, quads);
+            left.* -= 1;
+        }
         at = next;
     }
 }
 
-/// One quad from `ends[0]` to `ends[1]` with the part `u` of the image.
-fn piece(gpa: std.mem.Allocator, ends: [2]V2, sides: [2]V2, u: [2]f64, opts: Options, quads: *std.ArrayList(types.Quad)) std.mem.Allocator.Error!void {
+/// One quad from `ends[0]` to `ends[1]` with the part `u` of the image. The top of the
+/// image is at the right of the way.
+fn piece(gpa: std.mem.Allocator, ends: [2]V2, sides: [2]V2, u: [2]f64, edge: f64, opts: Options, quads: *std.ArrayList(types.Quad)) std.mem.Allocator.Error!void {
     const icon = opts.icon;
     // Half a point inside the image, or its ends take color from the image
     // beside it in the sheet.
@@ -193,7 +209,8 @@ fn piece(gpa: std.mem.Allocator, ends: [2]V2, sides: [2]V2, u: [2]f64, opts: Opt
     const hi = icon.u1 - pu * 0.5;
     const top = icon.v0 + pv * 0.5;
     const bottom = icon.v1 - pv * 0.5;
-    const half = opts.width_px * 0.5;
+    // The line is as much thinner as the half points at its two sides.
+    const half = opts.width_px * 0.5 * (1 - 1 / @as(f32, @floatFromInt(@max(2, icon.h))));
     var v: [4]types.Quad = undefined; // start up, end up, end down, start down
     for ([4]u1{ 0, 1, 1, 0 }, [4]f32{ 1, 1, -1, -1 }, 0..) |e, up, i| {
         v[i] = .{
@@ -201,8 +218,8 @@ fn piece(gpa: std.mem.Allocator, ends: [2]V2, sides: [2]V2, u: [2]f64, opts: Opt
             .y = @floatCast(ends[e].y + opts.dy),
             .ox = @as(f32, @floatCast(sides[e].x)) * half * up,
             .oy = @as(f32, @floatCast(sides[e].y)) * half * up,
-            .u = lo + (hi - lo) * @as(f32, @floatCast(std.math.clamp(u[e], 0, 1))),
-            .v = if (up > 0) top else bottom,
+            .u = lo + (hi - lo) * @as(f32, @floatCast(std.math.clamp((u[e] - edge) / (1 - 2 * edge), 0, 1))),
+            .v = if (up > 0) bottom else top,
             .weight = 0,
             .zmin = types.ZMIN_ALL,
             .zmax = types.ZMAX_ALL,
@@ -226,15 +243,21 @@ test "the pieces of a pattern lie end to end along the line" {
     // image is twice as long as it is high, and the line is 10 px wide.
     const line = [_]mvt.Point{ .{ .x = 400, .y = 800 }, .{ .x = 1200, .y = 800 } };
     try layoutPatternLine(gpa, &.{&line}, 4096, 1, .{ .icon = test_icon, .width_px = 10, .px_per_unit = 512 }, &left, &quads);
-    try std.testing.expectEqual(@as(usize, 5 * 6), quads.items.len);
+    // The half point at each end of the image has a quad of its own.
+    try std.testing.expectEqual(@as(usize, 5 * 3 * 6), quads.items.len);
     for (0..5) |i| {
-        const q = quads.items[i * 6 ..][0..6];
-        try std.testing.expectApproxEqAbs((50.0 + 20.0 * @as(f32, @floatFromInt(i))) / 512.0, q[0].x, 1e-6);
-        if (i > 0) try std.testing.expectApproxEqAbs(quads.items[(i - 1) * 6 + 1].x, q[0].x, 1e-6);
-        // The top of the image is on the left side of the way: up, to the east.
-        try std.testing.expectApproxEqAbs(@as(f32, -5), q[0].oy, 1e-5);
-        try std.testing.expect(q[0].v < q[2].v);
-        try std.testing.expect(q[0].u < q[1].u);
+        const q = quads.items[i * 18 ..][0..18];
+        const start = (50.0 + 20.0 * @as(f32, @floatFromInt(i))) / 512.0;
+        try std.testing.expectApproxEqAbs(start, q[0].x, 1e-6);
+        try std.testing.expectApproxEqAbs(start + 0.625 / 512.0, q[6].x, 1e-6);
+        for (1..15) |k| if (k * 6 < quads.items.len)
+            try std.testing.expectApproxEqAbs(quads.items[(k - 1) * 6 + 1].x, quads.items[k * 6].x, 1e-6);
+        // Going to the east, the top of the image is below the line. A point of the
+        // image has 1.25 px each way, so half a point is left out at each side.
+        try std.testing.expectApproxEqAbs(@as(f32, -4.375), q[0].oy, 1e-5);
+        try std.testing.expect(q[0].v > q[2].v);
+        try std.testing.expectEqual(q[0].u, q[1].u);
+        try std.testing.expect(q[6].u < q[7].u);
     }
 }
 
@@ -246,12 +269,12 @@ test "a pattern goes around a corner with no gap, and stops at the tile" {
     // To the east, then to the south and far out of the tile.
     const line = [_]mvt.Point{ .{ .x = 2000, .y = 4000 }, .{ .x = 2080, .y = 4000 }, .{ .x = 2080, .y = 9000 } };
     try layoutPatternLine(gpa, &.{&line}, 4096, 1, .{ .icon = test_icon, .width_px = 10, .px_per_unit = 512 }, &left, &quads);
-    // 10 px to the corner, and 12 px to the edge of the tile in two pieces.
-    try std.testing.expectEqual(@as(usize, 3 * 6), quads.items.len);
-    try std.testing.expectApproxEqAbs(quads.items[1].ox, quads.items[6].ox, 1e-5);
-    try std.testing.expectApproxEqAbs(quads.items[1].oy, quads.items[6].oy, 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, 5), quads.items[1].ox, 1e-5);
-    try std.testing.expectApproxEqAbs(@as(f32, -5), quads.items[1].oy, 1e-5);
+    // 10 px to the corner in two quads, 10 px after it, and 2 px of the next image.
+    try std.testing.expectEqual(@as(usize, 6 * 6), quads.items.len);
+    try std.testing.expectApproxEqAbs(quads.items[7].ox, quads.items[12].ox, 1e-5);
+    try std.testing.expectApproxEqAbs(quads.items[7].oy, quads.items[12].oy, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 4.375), quads.items[7].ox, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, -4.375), quads.items[7].oy, 1e-5);
     for (quads.items) |q| try std.testing.expect(q.y <= 1.000001);
 }
 

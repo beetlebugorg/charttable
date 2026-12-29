@@ -1531,7 +1531,7 @@ pub const Gpu = struct {
             // overhang two neighbours share must not blend twice
             // (scene.CLIP_NONE). Quads are set to CLIP_NONE and draw
             // unclipped.
-            uu.clip_rect = dr.clip;
+            uu = uu.moved(dr);
             var pso: ?*d3d.ID3D12PipelineState = null;
             var tex_gpu: u64 = 0;
             const halo = dr.pipeline == .sdf;

@@ -45,6 +45,11 @@ const mvt = @import("../source/mvt.zig");
 pub const Cap = enum(u8) { butt, round, square };
 pub const Join = enum(u8) { miter, bevel, round };
 
+/// The measures across a line, in px.
+pub const Shape = struct { width: f64, offset: f64 = 0, gap: f64 = 0, blur: f64 = 0 };
+
+pub const Ends = struct { low: Shape, high: Shape, t: f64 };
+
 pub const Options = struct {
     /// Stroke width in reference px. Baked into the offsets at layout.
     width_px: f32,
@@ -68,6 +73,23 @@ pub const Options = struct {
     round_limit: f32 = 1.05,
     /// Spec line-dasharray, in width multiples. Empty = solid.
     dasharray: []const f32 = &.{},
+    /// Spec line-offset: the line lies this far to the right of its way, or to the
+    /// left with a value below 0.
+    offset_px: f32 = 0,
+    /// Spec line-gap-width: with a value above 0 the line is two lines, and this is
+    /// the free room between them.
+    gap_px: f32 = 0,
+    /// Spec line-blur: over this many px an edge goes from full to nothing.
+    blur_px: f32 = 0,
+    /// No piece of the line may lie over another at a bend, as the line lets light
+    /// through and would be darker there. It takes twice the triangles.
+    one_layer: bool = false,
+    /// The share of the full color, for a line that is thinner than one pixel.
+    strength: f32 = 1,
+    /// A line whose shape moves with the zoom: its shape one zoom level below and
+    /// above, and how far between them the scene is built. Used with an offset, a gap,
+    /// or a blur; a plain line has `wscale_q`.
+    ends: ?Ends = null,
     /// Treat every part as a closed ring (a line layer over polygon
     /// features): the wrap segment is stroked and the seam gets a join, not
     /// caps. A dashed closed ring is cut as an open line through the wrap
@@ -123,7 +145,9 @@ pub fn layoutLine(
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    var e = Emitter{ .gpa = gpa, .verts = verts, .indices = indices, .hw = hw, .opts = &opts };
+    var e = Emitter{ .gpa = gpa, .verts = verts, .indices = indices, .hw = hw, .opts = &opts, .px_per_unit = px_per_unit };
+    var band_buf: [MAX_BANDS]Band = undefined;
+    e.bands = bandsOf(&opts, &band_buf, &e.middle);
     const scale = tile_span / @as(f64, @floatFromInt(extent));
     // Shortest segment worth a direction: anything under it is a repeated
     // point within rounding and its normal is noise (lookout SEG_EPS,
@@ -194,21 +218,31 @@ const Emitter = struct {
     /// Half width, reference px.
     hw: f64,
     opts: *const Options,
+    px_per_unit: f64,
+    /// Empty for a plain line, whose one body lies over its way.
+    bands: []const Band = &.{},
+    /// The middle of a line with bands
+    middle: Edge = .{ .at = 0, .strength = 1 },
 
     /// One vertex: anchor on the line (tile-local world units), offset in
     /// px. A line edge ALWAYS sets map_align — the offset is a map-frame
     /// normal, and an unrotated offset shears the pen (scene/types.zig).
     fn push(e: *Emitter, p: Pt, ox: f64, oy: f64) Allocator.Error!u32 {
+        return e.pushEdge(p, .{ .x = ox, .y = oy }, .{ .at = 0, .strength = 1, .slope = e.opts.wscale_q });
+    }
+
+    fn pushEdge(e: *Emitter, p: Pt, off: Pt, edge: Edge) Allocator.Error!u32 {
         const i: u32 = @intCast(e.verts.items.len);
         try e.verts.append(e.gpa, .{
             .x = @floatCast(p.x),
             .y = @floatCast(p.y),
-            .ox = @floatCast(ox),
-            .oy = @floatCast(oy),
+            .ox = @floatCast(off.x),
+            .oy = @floatCast(off.y),
             .zmin = e.opts.zmin,
             .zmax = e.opts.zmax,
             .flags = types.Flags.map_align,
-            .wscale_q = e.opts.wscale_q,
+            .wscale_q = edge.slope,
+            .fade_q = types.fadeQ(edge.strength * e.opts.strength),
             .depth = e.opts.depth,
         });
         return i;
@@ -332,6 +366,96 @@ const Emitter = struct {
             },
         }
     }
+
+    /// The piece of `band` between two places, each with the offset of both edges.
+    fn strip(e: *Emitter, p: Pt, p0: Pt, p1: Pt, q: Pt, q0: Pt, q1: Pt, band: Band) Allocator.Error!void {
+        const v0 = try e.pushEdge(p, p0, band.a);
+        const v1 = try e.pushEdge(p, p1, band.b);
+        const v2 = try e.pushEdge(q, q0, band.a);
+        const v3 = try e.pushEdge(q, q1, band.b);
+        try e.tri(v0, v1, v2);
+        try e.tri(v1, v3, v2);
+    }
+
+    /// The outside of a bend at `p`, for a band that lies there. `d1` comes in.
+    fn bend(e: *Emitter, p: Pt, j: Bend, band: Band, d1: Pt) Allocator.Error!void {
+        if (j.ch >= 1 - 1e-12) return; // straight on
+        const back = j.ch < 1e-6;
+        const sharp = !back and switch (e.opts.join) {
+            .miter => j.ch * @as(f64, e.opts.miter_limit) > 1.0,
+            .round => j.ch * @as(f64, e.opts.round_limit) >= 1.0,
+            .bevel => false,
+        };
+        const from = [2]Pt{ scaled(j.n1, band.a.at), scaled(j.n1, band.b.at) };
+        const to = [2]Pt{ scaled(j.n2, band.a.at), scaled(j.n2, band.b.at) };
+        if (sharp) {
+            const tip = [2]Pt{ scaled(j.tip, band.a.at), scaled(j.tip, band.b.at) };
+            try e.strip(p, from[0], from[1], p, tip[0], tip[1], band);
+            try e.strip(p, tip[0], tip[1], p, to[0], to[1], band);
+        } else if (e.opts.join == .round) {
+            const a0 = std.math.atan2(j.n1.y, j.n1.x);
+            const sweep = if (back)
+                2 * angDelta(a0, std.math.atan2(d1.y * j.out, d1.x * j.out))
+            else
+                angDelta(a0, std.math.atan2(j.n2.y, j.n2.x));
+            try e.ring(p, .{ .x = 0, .y = 0 }, a0, sweep, band);
+        } else if (e.opts.offset_px == 0) {
+            try e.strip(p, from[0], from[1], p, to[0], to[1], band);
+        } else {
+            // A cut from one offset to the other would be thinner than the line. So
+            // each edge goes on to its own distance from the bend, and across there.
+            const sh = @sqrt(@max(0, 1 - j.ch * j.ch));
+            const ahead = (1 - j.ch) / sh; // of a distance of 1
+            const d2 = Pt{ .x = j.n2.y, .y = -j.n2.x };
+            var cut: [2][2]Pt = undefined;
+            for ([_]f64{ band.a.at, band.b.at }, 0..) |r, i| {
+                cut[0][i] = .{ .x = j.n1.x * r + d1.x * ahead * @abs(r), .y = j.n1.y * r + d1.y * ahead * @abs(r) };
+                cut[1][i] = .{ .x = j.n2.x * r - d2.x * ahead * @abs(r), .y = j.n2.y * r - d2.y * ahead * @abs(r) };
+            }
+            try e.strip(p, from[0], from[1], p, cut[0][0], cut[0][1], band);
+            try e.strip(p, cut[0][0], cut[0][1], p, cut[1][0], cut[1][1], band);
+            try e.strip(p, cut[1][0], cut[1][1], p, to[0], to[1], band);
+        }
+    }
+
+    /// The part of a ring around `middle` that `band` covers.
+    fn ring(e: *Emitter, p: Pt, middle: Pt, a0: f64, sweep: f64, band: Band) Allocator.Error!void {
+        const steps: usize = @intFromFloat(@max(1.0, @ceil(@abs(sweep) / ROUND_STEP_RAD)));
+        for (0..steps) |i| {
+            var c: [4]Pt = undefined;
+            for ([_]usize{ i, i, i + 1, i + 1 }, [_]f64{ band.a.at, band.b.at, band.a.at, band.b.at }, &c) |k, r, *out| {
+                const at = a0 + sweep * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(steps));
+                out.* = .{ .x = middle.x + @cos(at) * r, .y = middle.y + @sin(at) * r };
+            }
+            try e.strip(p, c[0], c[1], p, c[2], c[3], band);
+        }
+    }
+
+    /// The end of the line at `p`, where `d` points out of it. `way` is 1 at its last
+    /// point and -1 at its first, where the right of the line is the left of `d`.
+    fn bandCap(e: *Emitter, p: Pt, d: Pt, way: f64) Allocator.Error!void {
+        const n = scaled(right(d), way);
+        const middle = scaled(n, e.middle.at);
+        const a0 = std.math.atan2(n.y, n.x);
+        const quarter = angDelta(a0, std.math.atan2(d.y, d.x));
+        for (e.bands) |band| switch (e.opts.cap) {
+            .butt => {},
+            .square => {
+                const c = [2]Pt{ scaled(n, band.a.at), scaled(n, band.b.at) };
+                var far = c;
+                for (&far) |*q| q.* = .{ .x = q.x + d.x * e.hw, .y = q.y + d.y * e.hw };
+                try e.strip(p, c[0], c[1], p, far[0], far[1], band);
+            },
+            // A band around its own middle, with a quarter of a turn. The band on the
+            // other side has the other quarter.
+            .round => {
+                var own = band;
+                own.a.at -= e.middle.at;
+                own.b.at -= e.middle.at;
+                try e.ring(p, middle, a0, if (own.a.at + own.b.at > 0) quarter else -quarter, own);
+            },
+        };
+    }
 };
 
 /// Signed shortest angle from a0 to a1, in (-pi, pi].
@@ -350,6 +474,7 @@ fn nearPt(a: Pt, b: Pt, eps: f64) bool {
 /// (and the seam, when closed), caps at open ends. Port of lookout
 /// strokeSub reshaped for the anchor+offset vertex split.
 fn strokeRun(e: *Emitter, pts_in: []const Pt, closed: bool, eps: f64) Allocator.Error!void {
+    if (e.bands.len > 0) return strokeBands(e, pts_in, closed, eps);
     var pts = pts_in;
     // A closed ring whose last point repeats the first within rounding would
     // contribute a noise-direction wrap segment and a wedge pointing
@@ -390,6 +515,172 @@ fn strokeRun(e: *Emitter, pts_in: []const Pt, closed: bool, eps: f64) Allocator.
     if (e.opts.cap == .butt) return;
     if (first_dir) |fd| try e.capAt(first_pt, .{ .x = -fd.x, .y = -fd.y });
     if (prev_dir) |ld| try e.capAt(last_pt, ld);
+}
+
+// ---- a line beside its way, two lines, and soft edges ----------------------------
+
+/// A line along the way, `at` px beside it. Right is above 0.
+const Edge = struct {
+    at: f64,
+    /// The share of the full color
+    strength: f64,
+    /// As Vertex.wscale_q
+    slope: u8 = types.WSCALE_FLAT,
+};
+
+/// One part of the width of a line. It lies on one side of the way, so at a bend it is
+/// all inside or all outside, and on one side of the middle of the line, for a round end.
+const Band = struct { a: Edge, b: Edge };
+
+/// Two bodies of three bands each, and in both a cut at the way and at the middle.
+const MAX_BANDS = 2 * (3 + 2);
+
+/// The edges of one body of a line, and the strength at each of them.
+fn bodyEdges(s: Shape, side: f64) [4]f64 {
+    const middle = s.offset + side * (s.gap + s.width) / 2;
+    const soft = @min(s.blur, s.width / 2);
+    return .{ middle - s.width / 2, middle - s.width / 2 + soft, middle + s.width / 2 - soft, middle + s.width / 2 };
+}
+
+/// An edge that is at `now` px in this scene, and at `low` and `high` px at the zoom
+/// levels around it.
+fn edgeOf(now: f64, low: f64, high: f64, t: f64, strength: f64) Edge {
+    if (!(low * high > 0)) return .{ .at = now, .strength = strength };
+    const slope = types.wscaleQ(std.math.log2(high / low));
+    return .{ .at = now * std.math.exp2(-types.wscaleS(slope) * t), .strength = strength, .slope = slope };
+}
+
+/// The bands of a line, or none when its way is its middle, its edges are hard, and its
+/// pieces may lie over each other.
+fn bandsOf(o: *const Options, out: *[MAX_BANDS]Band, middle: *Edge) []const Band {
+    const now = Shape{ .width = o.width_px, .offset = o.offset_px, .gap = @max(0, o.gap_px), .blur = @max(0, o.blur_px) };
+    if (now.gap == 0 and now.blur == 0 and now.offset == 0 and !o.one_layer) return &.{};
+    const ends = o.ends orelse Ends{ .low = now, .high = now, .t = 0 };
+    const top = if (now.blur > 0) @min(1, now.width / 2 / now.blur) else 1;
+    const strengths = [4]f64{ if (now.blur > 0) 0 else 1, top, top, if (now.blur > 0) 0 else 1 };
+    middle.* = edgeOf(now.offset, ends.low.offset, ends.high.offset, ends.t, 1);
+    var n: usize = 0;
+    // Without a gap there is one body.
+    for ([_]f64{ -1, 1 }) |s| {
+        if (now.gap == 0 and s > 0) break;
+        const side: f64 = if (now.gap > 0) s else 0;
+        var edges: [4]Edge = undefined;
+        for (&edges, bodyEdges(now, side), bodyEdges(ends.low, side), bodyEdges(ends.high, side), strengths) |*e, at, low, high, strength|
+            e.* = edgeOf(at, low, high, ends.t, strength);
+        var a = edges[0];
+        for (edges[1..]) |b| {
+            if (!(b.at > a.at)) {
+                a = b;
+                continue;
+            }
+            const from = a;
+            // Cut at the way and at the middle of the line, the smaller first.
+            for ([_]f64{ @min(0, middle.at), @max(0, middle.at) }) |cut| {
+                if (!(cut > a.at and cut < b.at)) continue;
+                const mid = Edge{
+                    .at = cut,
+                    .strength = from.strength + (b.strength - from.strength) * (cut - from.at) / (b.at - from.at),
+                    .slope = if (cut == 0) types.WSCALE_FLAT else middle.slope,
+                };
+                out[n] = .{ .a = a, .b = mid };
+                n += 1;
+                a = mid;
+            }
+            out[n] = .{ .a = a, .b = b };
+            n += 1;
+            a = b;
+        }
+    }
+    return out[0..n];
+}
+
+/// A bend between the unit directions `d1` and `d2`.
+const Bend = struct {
+    n1: Pt,
+    n2: Pt,
+    /// Where the edge 1 px to the right of the way has its corner
+    tip: Pt,
+    /// The cosine of half the angle
+    ch: f64,
+    /// 1 when the outside is right of the way, and -1 when it is left
+    out: f64,
+    /// The largest distance from the way whose inner corner lies in both segments
+    room: f64,
+
+    fn of(d1: Pt, d2: Pt, len1: f64, len2: f64) Bend {
+        const n1 = right(d1);
+        const n2 = right(d2);
+        const ch = @sqrt(@max(0.0, (1.0 + (n1.x * n2.x + n1.y * n2.y)) * 0.5));
+        const sum = Pt{ .x = n1.x + n2.x, .y = n1.y + n2.y };
+        const k = if (ch > 1e-6) 1 / (2 * ch * ch) else 0;
+        const sh = @sqrt(@max(0.0, 1.0 - ch * ch));
+        return .{
+            .n1 = n1,
+            .n2 = n2,
+            .tip = .{ .x = sum.x * k, .y = sum.y * k },
+            .ch = ch,
+            .out = if (d1.x * d2.y - d1.y * d2.x > 0) -1 else 1,
+            .room = if (sh < 1e-9) std.math.inf(f64) else @min(len1, len2) * ch / sh,
+        };
+    }
+
+    fn isOutside(j: Bend, band: Band) bool {
+        return (band.a.at + band.b.at) * j.out > 0;
+    }
+
+    /// The corner of the edge at `r` for the segment with the normal `n`.
+    fn corner(j: Bend, band: Band, r: f64, n: Pt) Pt {
+        const inner = !j.isOutside(band) and @max(@abs(band.a.at), @abs(band.b.at)) <= j.room;
+        return if (inner) scaled(j.tip, r) else scaled(n, r);
+    }
+};
+
+fn right(d: Pt) Pt {
+    return .{ .x = -d.y, .y = d.x };
+}
+
+fn scaled(p: Pt, by: f64) Pt {
+    return .{ .x = p.x * by, .y = p.y * by };
+}
+
+/// Stroke one polyline as the bands of the line. The inner corners of a bend meet in
+/// one point, so a soft edge does not lie over the body beside it.
+fn strokeBands(e: *Emitter, pts_in: []const Pt, closed: bool, eps: f64) Allocator.Error!void {
+    var pts = pts_in;
+    while (closed and pts.len > 1 and nearPt(pts[0], pts[pts.len - 1], eps)) pts = pts[0 .. pts.len - 1];
+    if (pts.len < 2) return;
+    const Seg = struct { a: Pt, b: Pt, d: Pt, len: f64 };
+    var segs = std.ArrayList(Seg).empty;
+    defer segs.deinit(e.gpa);
+    for (0..if (closed) pts.len else pts.len - 1) |i| {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.len];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = @sqrt(dx * dx + dy * dy);
+        if (!(len > eps)) continue;
+        try segs.append(e.gpa, .{ .a = a, .b = b, .d = .{ .x = dx / len, .y = dy / len }, .len = len * e.px_per_unit });
+    }
+    const all = segs.items;
+    if (all.len == 0) return;
+    const first: ?Bend = if (closed) .of(all[all.len - 1].d, all[0].d, all[all.len - 1].len, all[0].len) else null;
+    var before = first;
+    for (all, 0..) |s, i| {
+        const after: ?Bend = if (i + 1 < all.len) .of(s.d, all[i + 1].d, s.len, all[i + 1].len) else first;
+        const n = right(s.d);
+        for (e.bands) |band| {
+            const a0 = if (before) |j| j.corner(band, band.a.at, n) else scaled(n, band.a.at);
+            const a1 = if (before) |j| j.corner(band, band.b.at, n) else scaled(n, band.b.at);
+            const b0 = if (after) |j| j.corner(band, band.a.at, n) else scaled(n, band.a.at);
+            const b1 = if (after) |j| j.corner(band, band.b.at, n) else scaled(n, band.b.at);
+            try e.strip(s.a, a0, a1, s.b, b0, b1, band);
+            if (after) |j| if (j.isOutside(band)) try e.bend(s.b, j, band, s.d);
+        }
+        before = after;
+    }
+    if (closed or e.opts.cap == .butt) return;
+    try e.bandCap(all[0].a, scaled(all[0].d, -1), -1);
+    try e.bandCap(all[all.len - 1].b, all[all.len - 1].d, 1);
 }
 
 // ---- dashes -------------------------------------------------------------------
@@ -817,4 +1108,80 @@ test "degenerate lines draw nothing and never crash" {
     // extent 0 (hostile) is a no-op.
     try layoutLine(testing.allocator, &parts2, 0, 4096.0, 1.0, .{ .width_px = 10 }, &b.verts, &b.indices);
     try testing.expectEqual(@as(usize, 0), b.verts.items.len);
+}
+
+test "the inside of a bend beside its way is one corner, and the outside is full" {
+    const gpa = std.testing.allocator;
+    var verts: std.ArrayList(types.Vertex) = .empty;
+    defer verts.deinit(gpa);
+    var indices: std.ArrayList(u32) = .empty;
+    defer indices.deinit(gpa);
+    // To the east, then to the south: the right of the way is inside.
+    const way = [_]mvt.Point{ .{ .x = 0, .y = 0 }, .{ .x = 2048, .y = 0 }, .{ .x = 2048, .y = 2048 } };
+    for ([_]f32{ 10, -10, 0 }) |offset| {
+        verts.clearRetainingCapacity();
+        indices.clearRetainingCapacity();
+        try layoutLine(gpa, &.{&way}, 4096, 1, 512, .{ .width_px = 4, .offset_px = offset, .one_layer = true, .join = .bevel }, &verts, &indices);
+        var area: f64 = 0;
+        for (0..indices.items.len / 3) |i| {
+            var p: [3]Pt = undefined;
+            for (&p, indices.items[i * 3 ..][0..3]) |*q, k| {
+                const v = verts.items[k];
+                q.* = .{ .x = v.x * 512 + v.ox, .y = v.y * 512 + v.oy };
+            }
+            area += @abs((p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x)) / 2;
+        }
+        // Twice 256 px, less the corner inside, or with two sides of the eight-sided
+        // figure around a circle of 10 px outside.
+        const side = 2 * 10.0 * (std.math.sqrt2 - 1);
+        // On its way, 4 px wide: the corner inside, and half of the one outside are gone.
+        const middle: f64 = if (offset > 0) 512 - 20 else if (offset < 0) 512 + 2 * side else 511.5;
+        try std.testing.expectApproxEqAbs(4 * middle, area, 0.01);
+    }
+}
+
+test "a round end goes around the middle of the line" {
+    const gpa = std.testing.allocator;
+    var verts: std.ArrayList(types.Vertex) = .empty;
+    defer verts.deinit(gpa);
+    var indices: std.ArrayList(u32) = .empty;
+    defer indices.deinit(gpa);
+    const way = [_]mvt.Point{ .{ .x = 1024, .y = 1024 }, .{ .x = 2048, .y = 1024 } };
+    try layoutLine(gpa, &.{&way}, 4096, 1, 512, .{ .width_px = 8, .offset_px = 6, .cap = .round }, &verts, &indices);
+    var left: f32 = 1e9;
+    for (verts.items) |v| {
+        left = @min(left, v.x * 512 + v.ox);
+        const dy = v.oy - 6;
+        const past = @max(0, @max(128 - (v.x * 512 + v.ox), v.x * 512 + v.ox - 256));
+        try std.testing.expect(std.math.hypot(past, dy) < 4.001);
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 124), left, 0.05);
+}
+
+test "a line has room for each cut between its edges" {
+    // The gap grows from 0.2 to 17 px, so the middle comes to lie in one of the two
+    // lines, as their edges and the middle follow the zoom in their own way.
+    const shape = Options{ .width_px = 16.41, .offset_px = 16.13, .gap_px = 1.79, .blur_px = 7.82, .ends = .{
+        .low = .{ .width = 17.27, .offset = 16.74, .gap = 0.21, .blur = 7.73 },
+        .high = .{ .width = 8.04, .offset = 10.13, .gap = 17.25, .blur = 8.75 },
+        .t = 0.093,
+    } };
+    var out: [MAX_BANDS]Band = undefined;
+    var middle: Edge = undefined;
+    try std.testing.expectEqual(@as(usize, 9), bandsOf(&shape, &out, &middle).len);
+
+    var random = std.Random.DefaultPrng.init(57);
+    const r = random.random();
+    for (0..200_000) |_| {
+        var s: [3]Shape = undefined;
+        for (&s) |*x| x.* = .{ .width = r.float(f64) * 20, .offset = r.float(f64) * 40 - 20, .gap = r.float(f64) * 20, .blur = r.float(f64) * 10 };
+        const o = Options{
+            .width_px = @floatCast(s[0].width),
+            .offset_px = @floatCast(s[0].offset),
+            .gap_px = @floatCast(s[0].gap),
+            .blur_px = @floatCast(s[0].blur),
+            .ends = .{ .low = s[1], .high = s[2], .t = r.float(f64) },
+        };
+        for (bandsOf(&o, &out, &middle)) |b| try std.testing.expect(b.b.at > b.a.at);
+    }
 }

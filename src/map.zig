@@ -66,6 +66,9 @@ pub const PaintSpan = struct {
     /// refills only these; a setPaintProperty refills whichever layer it
     /// touched, zoom-dependent or not.
     zoom_dependent: bool,
+    /// A line is here whose pieces lie over each other at a bend. It would show dark
+    /// spots there when it lets light through, so an opacity below 1 needs a build.
+    solid: bool = false,
 };
 
 pub const Built = struct {
@@ -145,8 +148,45 @@ const PaintKind = struct {
 /// what the build evaluated and snaps on adoption, which is the width half
 /// of the zoom shake.
 fn widthZoomy(sl: *const styles.Layer) bool {
-    const lp = sl.get("line-width") orelse return false;
+    for ([_][]const u8{ "line-width", "line-offset", "line-gap-width", "line-blur" }) |name| {
+        if (followsZoom(sl, name)) return true;
+    }
+    return false;
+}
+
+fn followsZoom(sl: *const styles.Layer, name: []const u8) bool {
+    const lp = sl.get(name) orelse return false;
     return lp.class == .zoom_only or lp.class == .zoom_and_data;
+}
+
+/// The measures across the line of one feature, at the zoom of `ctx`.
+fn lineShape(sl: *const styles.Layer, width: f64, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) line.Shape {
+    return .{
+        .width = width,
+        .offset = numberOf(sl, "line-offset", arena, ctx, errors),
+        .gap = @max(0, numberOf(sl, "line-gap-width", arena, ctx, errors)),
+        .blur = @max(0, numberOf(sl, "line-blur", arena, ctx, errors)),
+    };
+}
+
+/// A number that the style sets, or its default. A number no screen has room for is the default too.
+fn numberOf(sl: *const styles.Layer, name: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) f64 {
+    const standard = @import("style/properties.zig").find(sl.kind, name).?.default.number;
+    const n = asNum(evalProp(arena, (sl.get(name) orelse return standard).value, ctx, .null, errors), standard);
+    return if (@abs(n) <= 4096) n else standard;
+}
+
+/// How far the style moves this layer, in px, and whether the move stays with the screen.
+fn moveOf(sl: *const styles.Layer, translate: []const u8, anchor: []const u8, arena: std.mem.Allocator, ctx: *eval_mod.Context, errors: *usize) struct { by: [2]f32 = .{ 0, 0 }, screen: bool = false } {
+    const v = evalProp(arena, (sl.get(translate) orelse return .{}).value, ctx, .null, errors);
+    if (v != .array or v.array.len != 2) return .{};
+    var by: [2]f32 = undefined;
+    for (&by, v.array) |*out, n| {
+        if (n != .number or !(@abs(n.number) <= 1e6)) return .{};
+        out.* = @floatCast(n.number);
+    }
+    const a = evalProp(arena, (sl.get(anchor) orelse return .{ .by = by }).value, ctx, .null, errors);
+    return .{ .by = by, .screen = a == .string and std.mem.eql(u8, a.string, "viewport") };
 }
 
 /// True when this layer's color or opacity varies with BOTH zoom and the
@@ -252,6 +292,14 @@ pub fn refillLayerPaint(
     // is not opaque now needs a build too.
     for (built.ranges) |r| {
         if (r.paint_key != layer or r.flags & types.Range.FLAG_OPAQUE == 0) continue;
+        var ctx = eval_mod.Context{ .zoom = zoom };
+        var errors: usize = 0;
+        const c = evalPaintAt(arena, sl, &ctx, &errors) orelse return false;
+        if (c.rgba8()[3] != OPAQUE_ALPHA) return false;
+        break;
+    }
+    for (built.paint_spans) |span| {
+        if (span.layer != layer or !span.solid) continue;
         var ctx = eval_mod.Context{ .zoom = zoom };
         var errors: usize = 0;
         const c = evalPaintAt(arena, sl, &ctx, &errors) orelse return false;
@@ -1038,6 +1086,15 @@ pub fn buildSceneWithRasters(
         // and the slope is bracketed on zoom_floor like the paint pair.
         const width_zoomy = sl.kind == .line and widthZoomy(sl);
         if (width_zoomy) out.width_zoom = true;
+        const opacity_zoomy = sl.kind == .line and followsZoom(sl, "line-opacity");
+        // Neither a move nor a limit of a bend can differ between two features.
+        var layer_ctx = eval_mod.Context{ .zoom = view.zoom };
+        const is_line = sl.kind == .line;
+        const move = if (is_line) moveOf(sl, "line-translate", "line-translate-anchor", arena, &layer_ctx, &out.eval_errors) else @as(@TypeOf(moveOf(sl, "", "", arena, &layer_ctx, &out.eval_errors)), .{});
+        const move_flag: u8 = if (move.screen) types.Range.FLAG_SHIFT_SCREEN else 0;
+        const miter_limit = if (is_line) numberOf(sl, "line-miter-limit", arena, &layer_ctx, &out.eval_errors) else 0;
+        const round_limit = if (is_line) numberOf(sl, "line-round-limit", arena, &layer_ctx, &out.eval_errors) else 0;
+        const shaped = is_line and (sl.get("line-offset") != null or sl.get("line-gap-width") != null or sl.get("line-blur") != null);
 
         for (tiles) |st| {
             if (sl.source) |want| {
@@ -1086,6 +1143,7 @@ pub fn buildSceneWithRasters(
             const first_index: u32 = @intCast(indices.items.len);
             const first_paint: u32 = @intCast(paint.items.len);
             var all_opaque = true;
+            var solid = false;
             // Pattern-fill run state: the layer's triangles split into one
             // range per distinct cell (a draw binds exactly one cell texture).
             var run_first: u32 = first_index;
@@ -1239,6 +1297,11 @@ pub fn buildSceneWithRasters(
                         const width_px = asNum(wv, 1);
                         var baked_px = width_px;
                         var wscale_q: u8 = types.WSCALE_FLAT;
+                        const shape = if (shaped) lineShape(sl, width_px, arena, &ctx, &out.eval_errors) else line.Shape{ .width = width_px };
+                        var ends: ?line.Ends = null;
+                        // Its opacity can change with the zoom, and no build comes then.
+                        const one_layer = color.a < 1 or opacity_zoomy;
+                        if (!one_layer) solid = true;
                         if (width_zoomy) {
                             // The slope over the same integer bracket the
                             // paint pair uses, per feature (the curve may be
@@ -1253,21 +1316,49 @@ pub fn buildSceneWithRasters(
                             hi_ctx.feature = mf.ref();
                             const w_lo = asNum(evalProp(arena, pv, &lo_ctx, .{ .number = 1 }, &out.eval_errors), 1);
                             const w_hi = asNum(evalProp(arena, pv, &hi_ctx, .{ .number = 1 }, &out.eval_errors), 1);
-                            if (w_lo > 0 and w_hi > 0) {
+                            if (one_layer or shape.offset != 0 or shape.gap > 0 or shape.blur > 0) {
+                                ends = .{
+                                    .low = lineShape(sl, w_lo, arena, &lo_ctx, &out.eval_errors),
+                                    .high = lineShape(sl, w_hi, arena, &hi_ctx, &out.eval_errors),
+                                    .t = view.zoom - zoom_floor,
+                                };
+                            } else if (w_lo > 0 and w_hi > 0) {
                                 wscale_q = types.wscaleQ(std.math.log2(w_hi / w_lo));
                                 const s = types.wscaleS(wscale_q);
                                 baked_px = width_px * std.math.exp2(-s * (view.zoom - zoom_floor));
                             }
                         }
+                        // A line thinner than one px would miss most pixels, so it
+                        // is one px wide and paler instead.
+                        const thin = width_px * view.size_scale;
+                        const strength = if (thin > 0 and thin < 1) thin else 1;
+                        if (strength < 1) {
+                            baked_px = 1 / @as(f64, view.size_scale);
+                            wscale_q = types.WSCALE_FLAT;
+                            if (ends) |*e| {
+                                e.low.width = baked_px;
+                                e.high.width = baked_px;
+                            }
+                        }
                         try line.layoutLine(arena, f.parts, tl.extent, tile_span, px_per_unit, .{
                             .width_px = @floatCast(baked_px),
                             .wscale_q = wscale_q,
+                            .strength = @floatCast(strength),
+                            // A line thinner than a pixel is paler too, but at a bend it
+                            // shows no spot, and a chart has many of them.
+                            .one_layer = one_layer,
                             // The dash pattern keeps measuring the style's
                             // width: the baked correction is the shader's
                             // business, not the pattern's.
-                            .dash_width_px = if (width_zoomy) @floatCast(width_px) else 0,
+                            .dash_width_px = if (width_zoomy or strength < 1) @floatCast(width_px) else 0,
                             .cap = capOf(sl, arena, &ctx, &out.eval_errors),
                             .join = joinOf(sl, arena, &ctx, &out.eval_errors),
+                            .miter_limit = @floatCast(miter_limit),
+                            .round_limit = @floatCast(round_limit),
+                            .offset_px = @floatCast(shape.offset),
+                            .gap_px = @floatCast(shape.gap),
+                            .blur_px = @floatCast(shape.blur),
+                            .ends = ends,
                             .dasharray = dash,
                             .closed = f.geom_type == .polygon,
                             .depth = feat_depth,
@@ -1312,6 +1403,8 @@ pub fn buildSceneWithRasters(
                         .kind = icon_kind,
                         .prim = .quads,
                         .atlas = .sprite,
+                        .flags = move_flag,
+                        .shift = move.by,
                     });
                 }
                 if (text_scratch.items.len > 0) {
@@ -1337,6 +1430,7 @@ pub fn buildSceneWithRasters(
                     .count = @intCast(paint.items.len - first_paint),
                     .layer = @intCast(layer_i),
                     .zoom_dependent = paint_kind.zoom_dependent,
+                    .solid = solid,
                 });
             }
             const count: u32 = @intCast(indices.items.len - run_first);
@@ -1352,7 +1446,8 @@ pub fn buildSceneWithRasters(
                 .prim = .triangles,
                 // A pattern cell is mostly transparent: it must blend over
                 // what it decorates, never join the opaque pre-pass.
-                .flags = if (sl.kind == .fill and !is_pattern and all_opaque) types.Range.FLAG_OPAQUE else 0,
+                .flags = (if (sl.kind == .fill and !is_pattern and all_opaque) types.Range.FLAG_OPAQUE else 0) | move_flag,
+                .shift = move.by,
             });
         }
     }

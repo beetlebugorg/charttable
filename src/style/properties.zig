@@ -92,6 +92,7 @@ const transparent: Value = .{ .color = Color.transparent };
 const visibility_variants = [_][]const u8{ "visible", "none" };
 const line_cap_variants = [_][]const u8{ "butt", "round", "square" };
 const line_join_variants = [_][]const u8{ "bevel", "round", "miter" };
+const translate_anchor_variants = [_][]const u8{ "map", "viewport" };
 const placement_variants = [_][]const u8{ "point", "line", "line-center" };
 const z_order_variants = [_][]const u8{ "auto", "viewport-y", "source" };
 const alignment_variants = [_][]const u8{ "map", "viewport", "auto" };
@@ -151,6 +152,9 @@ pub const line_props = [_]Prop{
     .{ .name = "line-cap", .scope = .layout, .value_type = .{ .enumeration = &line_cap_variants }, .default = .{ .string = "butt" }, .data_driven = true },
     // "Defaults to \"miter\""; data-driven (0.40.0).
     .{ .name = "line-join", .scope = .layout, .value_type = .{ .enumeration = &line_join_variants }, .default = .{ .string = "miter" }, .data_driven = true },
+    // "Defaults to 2" and "Defaults to 1.05"; not data-driven.
+    .{ .name = "line-miter-limit", .scope = .layout, .value_type = .number, .default = .{ .number = 2 }, .data_driven = false },
+    .{ .name = "line-round-limit", .scope = .layout, .value_type = .number, .default = .{ .number = 1.05 }, .data_driven = false },
     // No printed default; data-driven (1.2.0).
     .{ .name = "line-sort-key", .scope = .layout, .value_type = .number, .default = .null, .data_driven = true },
     visibility_prop,
@@ -160,6 +164,13 @@ pub const line_props = [_]Prop{
     .{ .name = "line-color", .scope = .paint, .value_type = .color, .default = black, .data_driven = true },
     // "Defaults to 1", pixels; data-driven (0.39.0).
     .{ .name = "line-width", .scope = .paint, .value_type = .number, .default = .{ .number = 1 }, .data_driven = true },
+    // Pixels, right and down; "Defaults to [0,0]"; not data-driven.
+    .{ .name = "line-translate", .scope = .paint, .value_type = .{ .number_array = 2 }, .default = .{ .array = &.{ .{ .number = 0 }, .{ .number = 0 } } }, .data_driven = false },
+    .{ .name = "line-translate-anchor", .scope = .paint, .value_type = .{ .enumeration = &translate_anchor_variants }, .default = .{ .string = "map" }, .data_driven = false },
+    // Pixels; each "Defaults to 0"; data-driven (0.29.0).
+    .{ .name = "line-gap-width", .scope = .paint, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    .{ .name = "line-offset", .scope = .paint, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
+    .{ .name = "line-blur", .scope = .paint, .value_type = .number, .default = .{ .number = 0 }, .data_driven = true },
     // Units in line widths; no printed default (unset = solid). Data-driven
     // (5.8.0), but "the only way to create an array value is using
     // ["literal", [...]]" — arrays never derive from feature properties.
