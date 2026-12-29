@@ -657,6 +657,8 @@ test "a line that lets light through has no piece over another" {
         // Two bands, one at each side of the way
         try expectEqual(2 * full.built.indices.len, pale.built.indices.len);
     }
+    const thin = try drawKind(a, "line", "\"paint\": {\"line-width\": 0.5}", &one);
+    try expectEqual(full.built.indices.len, thin.built.indices.len);
 }
 
 test "a line lies beside its way, has a gap, soft edges, and a place of its own" {

@@ -1344,7 +1344,9 @@ pub fn buildSceneWithRasters(
                             .width_px = @floatCast(baked_px),
                             .wscale_q = wscale_q,
                             .strength = @floatCast(strength),
-                            .one_layer = one_layer or strength < 1,
+                            // A line thinner than a pixel is paler too, but at a bend it
+                            // shows no spot, and a chart has many of them.
+                            .one_layer = one_layer,
                             // The dash pattern keeps measuring the style's
                             // width: the baked correction is the shader's
                             // business, not the pattern's.
