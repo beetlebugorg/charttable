@@ -277,6 +277,76 @@ pub const Sprite = struct {
         try self.putEntry(name, .{ .x = x, .y = y, .w = w, .h = h, .pixel_ratio = pixel_ratio });
     }
 
+    /// The atlas as one block of bytes for a file of the host: pixels, cells, and the
+    /// place for the next image. `fromBytes` gives the same atlas much faster than `load`
+    /// reads a PNG and an index. `note` is a number of the host, and it comes back.
+    /// The caller frees the bytes.
+    pub fn toBytes(self: *const Sprite, alloc: Allocator, note: u64) Allocator.Error![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(alloc);
+        try out.appendNTimes(alloc, 0, Head.size);
+        var it = self.entries.iterator();
+        while (it.next()) |e| {
+            const c = e.value_ptr.*;
+            for ([_]u32{ c.x, c.y, c.w, c.h, @bitCast(c.pixel_ratio), @intCast(e.key_ptr.len) }) |v| try putWord(&out, alloc, v);
+            try out.appendSlice(alloc, e.key_ptr.*);
+        }
+        try packPixels(&out, alloc, self.rgba);
+        const head: Head = .{
+            .sum = sumOf(out.items[Head.size..]),
+            .note = note,
+            .width = self.width,
+            .height = self.height,
+            .pen_x = self.pen_x,
+            .pen_y = self.pen_y,
+            .row_h = self.row_h,
+            .cells = @intCast(self.entries.count()),
+        };
+        out.items[0..Head.size].* = head.bytes();
+        return out.toOwnedSlice(alloc);
+    }
+
+    /// The atlas of `toBytes`, and its note. error.Malformed for bytes that are damaged,
+    /// cut short, or of another version. The file is not trusted: each number is checked
+    /// before it is used. `bytes` may be freed after this returns.
+    pub fn fromBytes(alloc: Allocator, bytes: []const u8) Error!struct { Sprite, u64 } {
+        const head = Head.read(bytes) orelse return error.Malformed;
+        if (head.width == 0 or head.width > max_height or head.height == 0 or head.height > max_height) return error.Malformed;
+        const pixels = @as(usize, head.width) * head.height;
+        if (pixels > png.max_pixels) return error.Malformed;
+        if (head.pen_x > head.width or head.pen_y > head.height or head.row_h > head.height) return error.Malformed;
+
+        var rest = bytes[Head.size..];
+        // A cell takes at least its own numbers, so a wrong count asks for no memory.
+        if (head.cells > rest.len / cell_words) return error.Malformed;
+        var self: Sprite = .{
+            .alloc = alloc,
+            .rgba = &.{},
+            .width = head.width,
+            .height = head.height,
+            .pen_x = head.pen_x,
+            .pen_y = head.pen_y,
+            .row_h = head.row_h,
+            .generation = 1,
+        };
+        errdefer self.deinit();
+        try self.entries.ensureTotalCapacity(alloc, head.cells);
+        for (0..head.cells) |_| {
+            if (rest.len < cell_words) return error.Malformed;
+            const c: Cell = .{ .x = word(rest, 0), .y = word(rest, 1), .w = word(rest, 2), .h = word(rest, 3), .pixel_ratio = @bitCast(word(rest, 4)) };
+            const len = word(rest, 5);
+            rest = rest[cell_words..];
+            if (len > rest.len) return error.Malformed;
+            if (c.x > self.width or c.w > self.width - c.x or c.y > self.height or c.h > self.height - c.y or
+                !validRatio(c.pixel_ratio)) return error.Malformed;
+            try self.putEntry(rest[0..len], c);
+            rest = rest[len..];
+        }
+        self.rgba = try alloc.alloc(u8, pixels * 4);
+        if (!unpackPixels(self.rgba, rest)) return error.Malformed;
+        return .{ self, head.note };
+    }
+
     fn touchRows(self: *Sprite, y0: u32, y1: u32) void {
         if (self.dirty_y1 <= self.dirty_y0) {
             self.dirty_y0 = y0;
@@ -337,6 +407,121 @@ pub const Sprite = struct {
         self.touchRows(0, new_h);
     }
 };
+
+// The block of `Sprite.toBytes`: this head, the cells with their names, and the pixels.
+// All numbers are little-endian. Another layout needs another magic.
+const Head = struct {
+    sum: u64,
+    note: u64,
+    width: u32,
+    height: u32,
+    pen_x: u32,
+    pen_y: u32,
+    row_h: u32,
+    cells: u32,
+
+    const magic = "ctsheet1";
+    const size = 48;
+
+    // The sum covers the numbers of the head too.
+    fn bytes(self: Head) [size]u8 {
+        var out: [size]u8 = undefined;
+        out[0..8].* = magic.*;
+        std.mem.writeInt(u64, out[16..24], self.note, .little);
+        inline for (.{ self.width, self.height, self.pen_x, self.pen_y, self.row_h, self.cells }, 0..) |v, i|
+            std.mem.writeInt(u32, out[24 + 4 * i ..][0..4], v, .little);
+        std.mem.writeInt(u64, out[8..16], sumWith(self.sum, out[16..]), .little);
+        return out;
+    }
+
+    fn read(b: []const u8) ?Head {
+        if (b.len < size or !std.mem.eql(u8, b[0..8], magic)) return null;
+        const sum = sumOf(b[size..]);
+        if (std.mem.readInt(u64, b[8..16], .little) != sumWith(sum, b[16..size])) return null;
+        const n = b[24..];
+        return .{
+            .sum = sum,
+            .note = std.mem.readInt(u64, b[16..24], .little),
+            .width = word(n, 0),
+            .height = word(n, 1),
+            .pen_x = word(n, 2),
+            .pen_y = word(n, 3),
+            .row_h = word(n, 4),
+            .cells = word(n, 5),
+        };
+    }
+
+    fn sumWith(sum: u64, numbers: []const u8) u64 {
+        return std.hash.XxHash3.hash(sum, numbers);
+    }
+};
+
+const cell_words = 6 * 4;
+
+fn sumOf(b: []const u8) u64 {
+    return std.hash.XxHash3.hash(0, b);
+}
+
+fn word(b: []const u8, i: usize) u32 {
+    return std.mem.readInt(u32, b[4 * i ..][0..4], .little);
+}
+
+fn putWord(out: *std.ArrayList(u8), alloc: Allocator, v: u32) Allocator.Error!void {
+    var b: [4]u8 = undefined;
+    std.mem.writeInt(u32, &b, v, .little);
+    try out.appendSlice(alloc, &b);
+}
+
+// Most of a sheet is empty or one flat color. So the pixels are runs: a word with the
+// length, and one pixel that repeats, or with the high bit the pixels one by one.
+const one_by_one: u32 = 1 << 31;
+const shortest_run = 3;
+
+fn packPixels(out: *std.ArrayList(u8), alloc: Allocator, rgba: []const u8) Allocator.Error!void {
+    const px: []align(1) const [4]u8 = @ptrCast(rgba);
+    var single: usize = 0; // the first pixel that no run has yet
+    var i: usize = 0;
+    while (i < px.len) {
+        const p: u32 = @bitCast(px[i]);
+        var end = i + 1;
+        while (end < px.len and @as(u32, @bitCast(px[end])) == p) end += 1;
+        if (end - i >= shortest_run) {
+            try putSingles(out, alloc, px[single..i]);
+            try putWord(out, alloc, @intCast(end - i));
+            try out.appendSlice(alloc, &px[i]);
+            single = end;
+        }
+        i = end;
+    }
+    try putSingles(out, alloc, px[single..]);
+}
+
+fn putSingles(out: *std.ArrayList(u8), alloc: Allocator, px: []align(1) const [4]u8) Allocator.Error!void {
+    if (px.len == 0) return;
+    try putWord(out, alloc, one_by_one | @as(u32, @intCast(px.len)));
+    try out.appendSlice(alloc, std.mem.sliceAsBytes(px));
+}
+
+/// False when the runs do not fill `rgba` exactly.
+fn unpackPixels(rgba: []u8, packed_px: []const u8) bool {
+    const px: []align(1) [4]u8 = @ptrCast(rgba);
+    var rest = packed_px;
+    var at: usize = 0;
+    while (rest.len >= 4) {
+        const w = word(rest, 0);
+        const n: usize = w & ~one_by_one;
+        rest = rest[4..];
+        if (n == 0 or n > px.len - at) return false;
+        const take = if (w & one_by_one != 0) n * 4 else 4;
+        if (rest.len < take) return false;
+        if (w & one_by_one != 0) {
+            @memcpy(rgba[at * 4 ..][0..take], rest[0..take]);
+        } else @memset(px[at..][0..n], rest[0..4].*);
+        rest = rest[take..];
+        at += n;
+    }
+    return rest.len == 0 and at == px.len;
+}
 
 /// The spec's high-DPI naming convention: `{base}.{ext}` at ratio 1,
 /// `{base}@2x.{ext}` on high-DPI displays (integer ratios above 2 follow the
@@ -610,4 +795,81 @@ test "loads a real baked sprite when the fixture dir is present (integration)" {
         return;
     }
     return error.SkipZigTest; // dir set but no sprite pair found
+}
+
+fn expectSame(want: *const Sprite, got: *const Sprite) !void {
+    try testing.expectEqualSlices(u8, want.rgba, got.rgba);
+    inline for (.{ "width", "height", "pen_x", "pen_y", "row_h" }) |f| try testing.expectEqual(@field(want, f), @field(got, f));
+    try testing.expectEqual(want.count(), got.count());
+    var it = want.entries.iterator();
+    while (it.next()) |e| try testing.expectEqual(e.value_ptr.*, got.entries.get(e.key_ptr.*).?);
+}
+
+test "bytes: the same atlas comes back, and it takes the next image in the same place" {
+    const a = testing.allocator;
+    const sheet = try testSheet(a);
+    defer a.free(sheet);
+    var s = try Sprite.load(a, test_index, sheet);
+    defer s.deinit();
+    try s.addSheet("pat", test_index, sheet);
+
+    const b = try s.toBytes(a, 0x1234);
+    defer a.free(b);
+    var back, const note = try Sprite.fromBytes(a, b);
+    defer back.deinit();
+    try testing.expectEqual(@as(u64, 0x1234), note);
+    try expectSame(&s, &back);
+
+    // No pixel is like the next one, so these are pixels one by one.
+    var px: [5 * 3 * 4]u8 = undefined;
+    for (&px, 0..) |*p, i| p.* = @intCast(i * 4);
+    for ([_]*Sprite{ &s, &back }) |one| try one.addImage("late", &px, 5, 3, 1);
+    try expectSame(&s, &back);
+}
+
+test "bytes: a damaged or short block is refused" {
+    const a = testing.allocator;
+    const sheet = try testSheet(a);
+    defer a.free(sheet);
+    var s = try Sprite.load(a, test_index, sheet);
+    defer s.deinit();
+    const b = try s.toBytes(a, 7);
+    defer a.free(b);
+    for (0..b.len) |n| try testing.expectError(error.Malformed, Sprite.fromBytes(a, b[0..n]));
+    for (0..b.len * 8) |bit| {
+        b[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+        try testing.expectError(error.Malformed, Sprite.fromBytes(a, b));
+        b[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+    }
+}
+
+// A block with a correct sum can still have wrong numbers.
+test "bytes: wrong numbers below a correct sum are refused, or they give a whole atlas" {
+    const a = testing.allocator;
+    const sheet = try testSheet(a);
+    defer a.free(sheet);
+    var s = try Sprite.load(a, test_index, sheet);
+    defer s.deinit();
+    const good = try s.toBytes(a, 7);
+    defer a.free(good);
+    const b = try a.dupe(u8, good);
+    defer a.free(b);
+    for (6..b.len / 4) |i| for ([_]u32{ 0, 1, 9, 0x7fffffff, 0x80000001, 0xffffffff }) |v| {
+        @memcpy(b, good);
+        std.mem.writeInt(u32, b[4 * i ..][0..4], v, .little);
+        std.mem.writeInt(u64, b[8..16], Head.sumWith(sumOf(b[Head.size..]), b[16..Head.size]), .little);
+        var back, _ = Sprite.fromBytes(a, b) catch |e| {
+            try testing.expectEqual(error.Malformed, e);
+            continue;
+        };
+        defer back.deinit();
+        try testing.expectEqual(@as(usize, back.width) * back.height * 4, back.rgba.len);
+        const px: [4]u8 = @splat(9);
+        back.addImage("late", &px, 1, 1, 1) catch |e| try testing.expect(e != error.OutOfMemory);
+        var it = back.entries.keyIterator();
+        while (it.next()) |k| {
+            const c = back.cell(k.*).?;
+            try testing.expect(c.x + c.w <= back.width and c.y + c.h <= back.height);
+        }
+    };
 }
