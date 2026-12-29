@@ -1590,12 +1590,13 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
         \\ "layers": [{"id": "p", "type": "raster", "source": "photo"}]}
     ;
     Host.main_thread = std.Thread.getCurrentId();
-    const Case = struct { size: u32, tile: Host.Tile = .good, decoder: bool = true, draws: bool = false, early: bool = false };
+    const Case = struct { size: u32, tile: Host.Tile = .good, decoder: bool = true, draws: bool = false, early: bool = false, refresh: bool = false };
     for ([_]Case{
         .{ .size = 256, .draws = true },
         .{ .size = 512, .draws = true },
         // The source comes before the style that says what it is.
         .{ .size = 256, .draws = true, .early = true },
+        .{ .size = 256, .draws = true, .early = true, .refresh = true },
         .{ .size = 256, .tile = .cut },
         .{ .size = 256, .tile = .no_pixels },
         .{ .size = caches.Decoder.max_dim + 1 },
@@ -1610,6 +1611,7 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
         try testing.expectEqual(OK, charttable_resize(h, 256, 256));
         charttable_set_resource_provider(h, Host.onResource, null);
         if (case.early) try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
+        if (case.refresh) try testing.expectEqual(OK, charttable_refresh_source(h, "photo"));
         try testing.expectEqual(OK, charttable_set_style_json(h, style.ptr, style.len));
         if (!case.early) try testing.expectEqual(OK, charttable_add_source_provided(h, "photo"));
         try testing.expectEqual(ERR_SOURCE, charttable_set_tile_decoder(h, null, null));
@@ -1635,6 +1637,54 @@ test "capi: the host decodes the raster tiles that charttable cannot read" {
     try testing.expect(Host.on_other_thread.load(.monotonic));
     try testing.expectEqual(ERR_HANDLE, charttable_set_tile_decoder(null, null, null));
     try testing.expect(charttable_tile_pixels(null, 1, 1) == null);
+}
+
+test "capi: a source has the type and the tile size of the newest style" {
+    const Asked = struct {
+        var z: [32]u32 = undefined;
+        var n: usize = 0;
+
+        fn onResource(_: u64, _: [*:0]const u8, zoom: u32, _: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+            if (n < z.len) z[n] = zoom;
+            n += 1;
+        }
+    };
+    const photo =
+        \\{"version": 8,
+        \\ "sources": {"a": {"type": "raster", "tiles": ["https://x/{z}/{x}/{y}"], "tileSize": 256}},
+        \\ "layers": [{"id": "p", "type": "raster", "source": "a"}]}
+    ;
+    const areas =
+        \\{"version": 8,
+        \\ "sources": {"a": {"type": "vector", "tiles": ["https://x/{z}/{x}/{y}"], "maxzoom": 14}},
+        \\ "layers": [{"id": "f", "type": "fill", "source": "a", "source-layer": "areas"}]}
+    ;
+    const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
+    defer charttable_close(h);
+    charttable_set_resource_provider(h, Asked.onResource, null);
+    try testing.expectEqual(OK, charttable_resize(h, 256, 256));
+    try testing.expectEqual(OK, charttable_add_source_provided(h, "a"));
+    var v = View{ .lon = -76.4767, .lat = 38.9763, .zoom = 8 };
+    charttable_set_view(h, &v);
+    const m = &handle(h).?.m;
+    // Tiles of 256 pixels come from one zoom deeper.
+    for ([_]struct { style: []const u8, z: u32, kind: caches.Kind }{
+        .{ .style = photo, .z = 9, .kind = .raster },
+        .{ .style = areas, .z = 8, .kind = .vector },
+        .{ .style = photo, .z = 9, .kind = .raster },
+    }) |case| {
+        Asked.n = 0;
+        try testing.expectEqual(OK, charttable_set_style_json(h, case.style.ptr, case.style.len));
+        var spins: usize = 0;
+        while (spins < 5000 and (Asked.n == 0 or Asked.n < m.wanted.items.len)) : (spins += 1) {
+            _ = charttable_tick(h, 0);
+            @import("util/lock.zig").sleepMs(1);
+        }
+        try testing.expect(Asked.n > 0 and Asked.n <= Asked.z.len);
+        for (Asked.z[0..Asked.n]) |z| try testing.expectEqual(case.z, z);
+        try testing.expectEqual(1, m.bound.items.len);
+        try testing.expectEqual(case.kind, m.cache.sources.items[m.bound.items[0].index].kind);
+    }
 }
 
 test "capi: the map asks one time for a tile that is too large" {
