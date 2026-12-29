@@ -1199,7 +1199,7 @@ pub const Gpu = struct {
         gl.Clear(GL_COLOR_BUFFER_BIT);
 
         const sc = if (self.scene) |*x| x else return; // no scene: clear only
-        // One block per frame: orphan the buffer so the driver does not wait
+        // One block per frame, and another for a draw that is moved: orphan the buffer so the driver does not wait
         // for the last frame to finish reading it.
         gl.BindBuffer(GL_UNIFORM_BUFFER, self.ubo);
         gl.BufferData(GL_UNIFORM_BUFFER, @sizeOf(Uniforms), &u, GL_STREAM_DRAW);
@@ -1210,7 +1210,13 @@ pub const Gpu = struct {
         var bound_prog: u32 = 0;
         var bound_tex: u32 = 0;
         var bound_prim: ?scene.Prim = null;
+        var mvp = u.mvp;
         for (self.batchScene(sc)) |d| {
+            const uu = u.moved(d);
+            if (!std.mem.eql(f32, &mvp, &uu.mvp)) {
+                mvp = uu.mvp;
+                gl.BufferData(GL_UNIFORM_BUFFER, @sizeOf(Uniforms), &uu, GL_STREAM_DRAW);
+            }
             const tri = d.prim == .triangles;
             var prog: *const Prog = undefined;
             var tex: u32 = 0;

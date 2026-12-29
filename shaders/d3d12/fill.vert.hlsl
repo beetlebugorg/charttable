@@ -24,7 +24,7 @@ struct VSIn {
     float2 a_pos      : TEXCOORD0; // tile-local world units
     float2 a_off      : TEXCOORD1; // screen offset, reference px
     uint   a_zwin     : TEXCOORD2; // zmin | zmax<<16
-    uint   a_flags    : TEXCOORD3; // bit 0: map_align; byte 1: width slope (wscale_q)
+    uint   a_flags    : TEXCOORD3; // bit 0: map_align; byte 1: width slope (wscale_q); byte 2: fade_q
     float  a_depth    : TEXCOORD4; // paint-order depth (0,1)
     float4 a_color    : TEXCOORD5; // stream B, UNORM8x4 straight alpha
     // The zoom-interpolated pair's upper half: the same property one integer
@@ -98,6 +98,7 @@ VSOut main(VSIn i) {
     // Clamped: mid-gesture zoom_t can leave [0,1]; hold the end color
     // rather than wrapping to the far one.
     o.color = lerp(i.a_color, i.a_color_hi, saturate(u_zoom_t));
+    o.color.a *= 1.0 - float((i.a_flags >> 16) & 0xFFu) * (1.0 / 255.0); // fade_q
     o.world = world_of(i.a_pos, off);
     return o;
 }

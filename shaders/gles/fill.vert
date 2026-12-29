@@ -41,5 +41,6 @@ void main() {
     clip.z = a_depth * clip.w;
     gl_Position = gate(a_zwin) ? clip : vec4(0.0, 0.0, 2.0, 1.0); // z=2 -> clipped
     v_color = mix(a_color, a_color_hi, clamp(u.zoom_t, 0.0, 1.0));
+    v_color.a *= 1.0 - float((a_flags >> 16) & 0xFFu) * (1.0 / 255.0); // fade_q
     v_world = world_of(a_pos, off);
 }

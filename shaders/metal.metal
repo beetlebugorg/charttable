@@ -45,8 +45,8 @@ struct Vertex {                 // scene.Vertex, 28 B
     ushort zmax;
     uchar  flags;               // bit 0: map_align
     uchar  wscale;              // width slope: log2 per level, biased 128, 1/32 steps
+    uchar  fade;                // the share of the opacity it lacks, 255 for all
     uchar  pad1;
-    uchar  pad2;
     float  depth;               // paint-order depth (0,1), later = smaller
 };
 static_assert(sizeof(Vertex) == 28, "Vertex must match scene.Vertex (28 B)");
@@ -166,6 +166,7 @@ vertex FillOut fill_vert(uint vid [[vertex_id]],
     FillOut out;
     out.pos = gate(u, v.zmin, v.zmax) ? clip : float4(0.0, 0.0, 2.0, 1.0); // z=2 -> clipped
     out.color = paint_of(paint, paint_hi, vid, u);
+    out.color.a *= 1.0 - float(v.fade) * (1.0 / 255.0);
     out.world = world_of(u, v.pos, off);
     return out;
 }

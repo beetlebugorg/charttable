@@ -66,10 +66,12 @@ pub fn batch(ranges: []const t.Range, opts: t.BatchOpts, out: []t.Draw) usize {
         // so one layer's ranges from two tiles are adjacent in paint order
         // and far apart in the index buffer, where the contiguity test
         // already separates them.
+        const screen: u8 = @intFromBool(r.flags & t.Range.FLAG_SHIFT_SCREEN != 0);
         if (last) |d| {
             if (d.prim == r.prim and d.pipeline == pipe and d.atlas == atlas and
                 d.pattern == r.pattern and std.mem.eql(f32, &d.color, &color) and
                 std.mem.eql(f32, &d.clip, &r.clip) and
+                std.mem.eql(f32, &d.shift, &r.shift) and d.shift_screen == screen and
                 d.first + d.count == r.first)
             {
                 d.count += r.count;
@@ -86,6 +88,8 @@ pub fn batch(ranges: []const t.Range, opts: t.BatchOpts, out: []t.Draw) usize {
                 .pattern = r.pattern,
                 .color = color,
                 .clip = r.clip,
+                .shift = r.shift,
+                .shift_screen = screen,
             };
             last = &out[n];
         } else {
@@ -214,4 +218,27 @@ test "pattern ranges classify to the pattern pipeline and split on cell change" 
     try expectEqual(t.Pipeline.pattern, out[0].pipeline);
     try expectEqual(@as(u32, 0), out[0].pattern);
     try expectEqual(@as(u32, 1), out[1].pattern);
+}
+
+test "a range that is moved has a draw of its own, and its matrix has the move" {
+    const a = tri(0, 3, false);
+    var b = tri(3, 3, false);
+    b.shift = .{ 10, 0 };
+    var c = tri(6, 3, false);
+    c.shift = .{ 10, 0 };
+    c.flags = t.Range.FLAG_SHIFT_SCREEN;
+    var out: [3]t.Draw = undefined;
+    try expectEqual(@as(usize, 3), batch(&.{ a, b, c }, .{ .atlas_have = 0, .halo = halo }, &out));
+    var u = std.mem.zeroes(t.Uniforms);
+    u.mvp[0] = 1;
+    u.mvp[5] = 1;
+    u.mvp[15] = 1;
+    u.px_to_clip = .{ 0.1, -0.1 };
+    u.size_scale = 2;
+    u.rot_sin = 1; // a quarter of a turn
+    try expectEqual(u.mvp, u.moved(out[0]).mvp);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), u.moved(out[1]).mvp[12], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, -2), u.moved(out[1]).mvp[13], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), u.moved(out[2]).mvp[12], 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), u.moved(out[2]).mvp[13], 1e-6);
 }

@@ -632,9 +632,9 @@ test "a line with a pattern draws its image, and no plain line" {
         \\"paint": {"line-pattern": ["image", ["get", "kind"]], "line-width": 10, "line-opacity": 0.4}
     , &.{.{ .x = 1000, .y = 1000, .kind = "cone" }});
     try expectEqual(@as(usize, 0), d.built.vertices.len);
-    // The image is square, so 100 px have ten pieces of 10 px.
+    // The image is square, so 100 px have ten pieces of 10 px, and each has three quads.
     const pieces = d.of(.line);
-    try expectEqual(@as(usize, 60), pieces.len);
+    try expectEqual(@as(usize, 180), pieces.len);
     for (pieces) |q| try expect(q.u > 0.5 and q.u < 1);
     for (d.built.quad_paint) |p| try expectEqual([4]u8{ 255, 255, 255, 102 }, p.color);
     try expectEqual(types.Atlas.sprite, d.built.ranges[0].atlas);
@@ -643,6 +643,49 @@ test "a line with a pattern draws its image, and no plain line" {
     const n = try drawKind(a, "line", "\"paint\": {\"line-pattern\": \"teeth\"}", &one);
     try expectEqual(@as(usize, 0), n.built.ranges.len);
     try std.testing.expectEqualStrings("teeth", n.built.missing_images[0]);
+}
+
+test "a line lies beside its way, has a gap, soft edges, and a place of its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try drawKind(a, "line",
+        \\"layout": {"line-round-limit": 1.5},
+        \\"paint": {"line-width": 4, "line-offset": 10, "line-gap-width": 6, "line-blur": 1,
+        \\          "line-translate": [12, -24], "line-translate-anchor": "viewport"}
+    , &one);
+    try expectEqual(@as(usize, 0), d.built.eval_errors);
+    var least: f32 = 1e9;
+    var most: f32 = -1e9;
+    for (d.built.vertices) |v| {
+        const r = std.math.hypot(v.ox, v.oy);
+        least = @min(least, r);
+        most = @max(most, r);
+        // Nothing is left at the four edges of the two lines.
+        const at_edge = for ([_]f32{ 3, 7, 13, 17 }) |e| {
+            if (@abs(r - e) < 1e-3) break true;
+        } else false;
+        try expectEqual(@as(u8, if (at_edge) 255 else 0), v.fade_q);
+    }
+    try expectApprox(@as(f32, 3), least, 1e-3);
+    try expectApprox(@as(f32, 17), most, 1e-3);
+    try expectEqual([2]f32{ 12, -24 }, d.built.ranges[0].shift);
+    try expect(d.built.ranges[0].flags & types.Range.FLAG_SHIFT_SCREEN != 0);
+    try expect(d.built.ranges[0].flags & types.Range.FLAG_OPAQUE == 0);
+
+    // The gap follows the zoom between two builds.
+    const z = try drawKind(a, "line",
+        \\"paint": {"line-width": 2, "line-gap-width": ["interpolate", ["exponential", 2], ["zoom"], 0, 1, 20, 1048576]}
+    , &one);
+    try expect(z.built.width_zoom);
+    for (z.built.vertices) |v| try expect(v.wscale_q > types.WSCALE_FLAT);
+
+    // Half a pixel is a pixel that is half as strong.
+    const t = try drawKind(a, "line", "\"paint\": {\"line-width\": 0.5}", &one);
+    for (t.built.vertices) |v| {
+        try expectApprox(@as(f32, 0.5), std.math.hypot(v.ox, v.oy), 1e-3);
+        try expectEqual(@as(u8, 128), v.fade_q);
+    }
 }
 
 test "a line with a pattern that cannot be read does not draw as a plain line" {

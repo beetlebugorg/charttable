@@ -10,7 +10,7 @@
 layout(location = 0) in vec2  a_pos;    // tile-local world units
 layout(location = 1) in vec2  a_off;    // screen offset, reference px
 layout(location = 2) in uint  a_zwin;   // zmin | zmax<<16
-layout(location = 3) in uint  a_flags;  // bit 0: map_align (low byte); byte 1: width slope (wscale_q)
+layout(location = 3) in uint  a_flags;  // bit 0: map_align (low byte); byte 1: width slope (wscale_q); byte 2: fade_q
 layout(location = 4) in float a_depth;  // paint-order depth (0,1)
 layout(location = 5) in vec4  a_color;    // stream B, UNORM8x4 straight alpha
 // The zoom-interpolated pair's upper half: the same property one integer
@@ -94,5 +94,6 @@ void main() {
     // Clamped: mid-gesture zoom_t can leave [0,1]; hold the end color
     // rather than wrapping to the far one.
     v_color = mix(a_color, a_color_hi, clamp(u.zoom_t, 0.0, 1.0));
+    v_color.a *= 1.0 - float((a_flags >> 16) & 0xFFu) * (1.0 / 255.0); // fade_q
     v_world = world_of(a_pos, off);
 }
