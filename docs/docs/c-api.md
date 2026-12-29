@@ -31,7 +31,7 @@ A function that can fail gives an `int`. `CHARTTABLE_OK` is success, and a negat
 | `CHARTTABLE_ERR_HANDLE` | -1 | The handle is NULL. |
 | `CHARTTABLE_ERR_ARG` | -2 | An argument is not allowed, or its data does not decode. |
 | `CHARTTABLE_ERR_STYLE` | -3 | The style does not parse, or the map has no style. |
-| `CHARTTABLE_ERR_SOURCE` | -4 | An archive does not open, or the map has 8 sources already. |
+| `CHARTTABLE_ERR_SOURCE` | -4 | An archive does not open, or the map has 128 sources already. |
 | `CHARTTABLE_ERR_SURFACE` | -5 | The map has no surface, or the backend failed. |
 | `CHARTTABLE_ERR_MEMORY` | -6 | An allocation failed, or an upload to the GPU failed. |
 | `CHARTTABLE_ERR_UNSUPPORTED` | -7 | The backend of this library does not have the function or the surface kind. |

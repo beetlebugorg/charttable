@@ -9,7 +9,7 @@ One handle of the C API (`charttable *`) is one map. A map has these parts:
 | Part | Description |
 |---|---|
 | The style | One style document ([Styles](styles.md)). |
-| The sources | The places that give the tiles, at most eight ([Sources and tiles](tiles.md)). |
+| The sources | The places that give the tiles, at most 128 ([Sources and tiles](tiles.md)). |
 | The images and glyphs | One atlas for the images, and one atlas for the glyphs. |
 | The camera | A position, a zoom, and a bearing ([Frames and the camera](frames.md)). |
 | The scene | The triangles, colors, and quads of the current view. |

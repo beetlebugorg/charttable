@@ -769,9 +769,8 @@ export fn charttable_resource_respond(
 }
 
 /// Map a source-binding failure to a status code. A Cache holds at most
-/// caches.max_sources sources, because the tile-cache key spends three bits
-/// naming one; the ninth bind is refused rather than silently aliased onto
-/// the first.
+/// caches.max_sources sources, because the key of a tile has only so many bits
+/// for one. The next bind is refused rather than silently aliased onto the first.
 fn bindErr(e: anyerror) c_int {
     return switch (e) {
         error.TooManySources => ERR_SOURCE,
@@ -814,10 +813,6 @@ fn flushPendingImages(self: *Handle) void {
 /// walks by index and re-reads `self.provided.items` on every step. The
 /// elements are heap pointers and only charttable_close destroys them, so
 /// `pr` itself stays good across the unlock.
-///
-/// Today the reallocation cannot happen: std.ArrayList's first allocation
-/// holds 17 pointers and caches.max_sources is 8. The index walk costs
-/// nothing and stops that coincidence from being load-bearing.
 fn pumpResources(self: *Handle) void {
     const cb = self.on_resource orelse return;
     const user = self.resource_user;
@@ -2570,15 +2565,12 @@ test "capi: deeply nested JSON is refused instead of overflowing the stack" {
     try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
 }
 
-test "capi: the ninth source is refused, not aliased onto the first" {
+test "capi: one source too many is refused, not aliased onto the first" {
     const h = charttable_open(&.{ .workers = 1 }) orelse return error.OpenFailed;
     defer charttable_close(h);
     try testing.expectEqual(OK, charttable_set_style_json(h, smoke_style.ptr, smoke_style.len));
 
-    // The tile cache key spends three bits naming a source, so eight fit.
-    // The ninth used to trip a std.debug.assert -- a panic in the safe mode,
-    // and in the fast mode no check at all: the index truncated and source 8
-    // shared every cache key with source 0.
+    // In the fast mode a cut index shared every cache key with source 0.
     var name: [8:0]u8 = @splat(0);
     for (0..caches.max_sources) |i| {
         name = @splat(0);

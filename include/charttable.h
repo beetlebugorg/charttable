@@ -259,7 +259,7 @@ int charttable_add_source_provided_opts(charttable *, const char *name,
 int charttable_refresh_source(charttable *, const char *name);
 
 /* Take a source away, of any kind, with its tiles and its open requests. An
- * answer that comes later is ignored. A chart holds 8 sources, and this gives
+ * answer that comes later is ignored. A chart holds 128 sources, and this gives
  * the place back. Call it before you set the style of another publisher: two
  * styles often use one name for two places, and the tiles of the first would
  * show in the second. A name with no source is no error. */

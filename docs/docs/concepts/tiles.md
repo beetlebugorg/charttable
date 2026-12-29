@@ -11,7 +11,7 @@ A style gives a name and a type to each source. The host binds the name to a pla
 | [`charttable_add_source_pmtiles`](https://beetlebug.org/charttable/reference/charttable_add_source_pmtiles/) | A local PMTiles archive with vector tiles ([guide](../guides/offline-pmtiles.md)). |
 | [`charttable_add_source_provided`](https://beetlebug.org/charttable/reference/charttable_add_source_provided/) | A callback of the host, for vector, raster, and elevation tiles ([guide](../guides/resources.md)). |
 
-- A map has at most eight sources. The ninth gives `CHARTTABLE_ERR_SOURCE`.
+- A map has at most 128 sources. The next one gives `CHARTTABLE_ERR_SOURCE`.
 - A source that no call binds draws no tiles. It does not keep the map from being idle.
 - `charttable_remove_source` takes a source away with its tiles, and the next one gets its place. Close the map to release its archives.
 

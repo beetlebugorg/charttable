@@ -197,7 +197,7 @@ pub const PmtilesSource = struct {
 };
 
 /// Many pmtiles archives behind ONE source: a whole chart library, which is
-/// what a plotter actually opens. `Key.source` is three bits, so a library
+/// what a plotter actually opens. `Key.source` has seven bits, so a library
 /// cannot be one source per archive — and should not be anyway, since the
 /// style names a single source and every layer draws from it.
 ///
@@ -440,32 +440,35 @@ pub const PmtilesLibrary = struct {
 pub const max_sources: usize = 1 << @bitSizeOf(@FieldType(Key, "source"));
 
 /// The deepest zoom that has room in a `Key` for its x and y.
-const max_key_zoom: u8 = @bitSizeOf(@FieldType(Key, "x"));
+const max_key_zoom: u8 = Key.max_zoom;
 
 /// One cached tile, addressed by source index and tile id. 64 bits so the
 /// slot table keys on a scalar.
 pub const Key = packed struct(u64) {
-    x: u26,
-    y: u26,
+    /// A one, then the z bits of x, then the z bits of y. The place of the one tells
+    /// z, so the level takes no bits of its own.
+    tile: u53,
     variant: u4,
-    z: u5,
-    source: u3,
+    source: u7,
 
     /// The deepest level whose x and y fit.
     pub const max_zoom = 26;
 
     pub fn of(source: usize, id: coord.TileId) Key {
+        std.debug.assert(id.z <= max_zoom and id.x >> @intCast(id.z) == 0 and id.y >> @intCast(id.z) == 0);
+        const z: u6 = @intCast(id.z);
         return .{
             .source = @intCast(source),
-            .z = @intCast(id.z),
-            .x = @intCast(id.x),
-            .y = @intCast(id.y),
+            .tile = @intCast(((@as(u64, 1) << z | id.x) << z) | id.y),
             .variant = id.variant,
         };
     }
 
     pub fn tileId(self: Key) coord.TileId {
-        return .{ .z = self.z, .x = self.x, .y = self.y, .variant = self.variant };
+        const z: u6 = @intCast((@bitSizeOf(u53) - 1 - @clz(self.tile)) / 2);
+        const low = (@as(u64, 1) << z) - 1;
+        const tile: u64 = self.tile;
+        return .{ .z = z, .x = @intCast(tile >> z & low), .y = @intCast(tile & low), .variant = self.variant };
     }
 
     pub fn pack(self: Key) u64 {
@@ -635,11 +638,8 @@ pub const Cache = struct {
             return i;
         }
         const i = self.sources.items.len;
-        // Key.source is 3 bits, so index 8 does not fit. This used to be a
-        // std.debug.assert, which is compiled out of the fast mode: the append
-        // then succeeded, Key.of truncated the index, and source 8 shared a
-        // cache key with source 0 -- one source's tiles served as another's.
-        // Refuse the bind instead, in every optimization mode.
+        // The index has to fit in Key.source in every optimization mode: a cut one
+        // shares its cache keys with another source.
         if (i >= max_sources) return error.TooManySources;
         try self.sources.append(self.gpa, src);
         return i;
@@ -1449,8 +1449,25 @@ test "Key round-trips a tile id through 64 bits" {
     const id = coord.TileId{ .z = Key.max_zoom, .x = far, .y = far - 1, .variant = 11 };
     const k = Key.of(5, id);
     try testing.expectEqual(id, k.tileId());
-    try testing.expectEqual(@as(u3, 5), k.source);
+    try testing.expectEqual(5, k.source);
     try testing.expectEqual(@as(usize, 8), @sizeOf(Key));
+    // The four corners of each level, with the last source and the last variant.
+    var seen = std.AutoHashMap(u64, void).init(testing.allocator);
+    defer seen.deinit();
+    var tiles: usize = 0;
+    for (0..Key.max_zoom + 1) |z| {
+        const last = (@as(u32, 1) << @intCast(z)) - 1;
+        for ([_][2]u32{ .{ 0, 0 }, .{ last, 0 }, .{ 0, last }, .{ last, last } }, 0..) |xy, i| {
+            if (z == 0 and i > 0) break;
+            const at = coord.TileId{ .z = @intCast(z), .x = xy[0], .y = xy[1], .variant = 15 };
+            const key = Key.of(max_sources - 1, at);
+            try testing.expectEqual(at, key.tileId());
+            try testing.expectEqual(max_sources - 1, key.source);
+            try seen.put(key.pack(), {});
+            tiles += 1;
+        }
+    }
+    try testing.expectEqual(tiles, seen.count());
 }
 
 test "Encoding follows the source's spec hint" {

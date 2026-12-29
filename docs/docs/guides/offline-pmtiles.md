@@ -116,7 +116,7 @@ idle: 1, hits: 1
 
 ## Many archives in one source
 
-More calls with one source name add archives to that source. A map has at most eight sources, and a source can have more archives than that.
+More calls with one source name add archives to that source. A map has at most 128 sources, and a source can have more archives than that.
 
 ```c
 charttable_add_source_pmtiles(ct, "chart", "overview.pmtiles");

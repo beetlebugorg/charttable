@@ -18,7 +18,7 @@ command charttable_add_source_pmtiles {
     argument path { summary {The path of the file. A relative path starts at the working directory of the process.} }
     returns {`CHARTTABLE_OK`, or a negative status.}
     status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
-    status CHARTTABLE_ERR_SOURCE {The file does not open, it is not a PMTiles file of version 3, or the map has 8 sources already.}
+    status CHARTTABLE_ERR_SOURCE {The file does not open, it is not a PMTiles file of version 3, or the map has 128 sources already.}
     status CHARTTABLE_ERR_MEMORY {An allocation failed.}
     code c {
         if (charttable_add_source_pmtiles(ct, "osm", "region.pmtiles") != CHARTTABLE_OK)
@@ -71,7 +71,7 @@ command charttable_add_source_provided {
     argument name { summary {The name of the source in the style. The call copies it.} }
     returns {`CHARTTABLE_OK`, or a negative status.}
     status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
-    status CHARTTABLE_ERR_SOURCE {The map has 8 sources already.}
+    status CHARTTABLE_ERR_SOURCE {The map has 128 sources already.}
     status CHARTTABLE_ERR_MEMORY {An allocation failed.}
     code c {
         charttable_set_resource_provider(ct, on_tile, NULL);
@@ -109,7 +109,7 @@ command charttable_add_source_provided_opts {
     argument opts { summary {A [`charttable_provided_opts`](../../c-api/#structs), or NULL for vector tiles, MVT, and the zoom levels 0 to 22. The call copies it.} }
     returns {`CHARTTABLE_OK`, or a negative status.}
     status CHARTTABLE_ERR_HANDLE {The handle is NULL.}
-    status CHARTTABLE_ERR_SOURCE {The map has 8 sources already.}
+    status CHARTTABLE_ERR_SOURCE {The map has 128 sources already.}
     status CHARTTABLE_ERR_MEMORY {An allocation failed.}
     code c {
         /* Vector tiles in MLT, for the zoom levels 0 to 14. */
@@ -155,7 +155,7 @@ command charttable_remove_source {
     synopsis {int charttable_remove_source(charttable *, const char *name);}
     summary {Takes a source away, with its tiles and its open requests.}
     description {
-        The source can be of each kind. The next source gets its place, so a map can have more than 8 sources one after the other.
+        The source can be of each kind. The next source gets its place, so a map can have more than 128 sources one after the other.
 
         Call it before you set the style of another publisher. Two styles often use one name for two places, and the map keeps the tiles by the name. Without this call, the tiles of the first style show in the second one.
 

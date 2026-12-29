@@ -18,7 +18,7 @@ To print one line for each update of a map that is not idle, set the environment
 | `CHARTTABLE_ERR_HANDLE` | -1 | The handle is NULL. |
 | `CHARTTABLE_ERR_ARG` | -2 | An argument is not valid: a size of 0, an unknown layer or property, a value with the wrong type, a buffer that is too small, or bytes that do not decode. |
 | `CHARTTABLE_ERR_STYLE` | -3 | The style did not load, or the map has no style. |
-| `CHARTTABLE_ERR_SOURCE` | -4 | The PMTiles archive does not open, or the map has eight sources already. |
+| `CHARTTABLE_ERR_SOURCE` | -4 | The PMTiles archive does not open, or the map has 128 sources already. |
 | `CHARTTABLE_ERR_SURFACE` | -5 | The map has no surface, or the backend could not make one. |
 | `CHARTTABLE_ERR_MEMORY` | -6 | An allocation failed. |
 | `CHARTTABLE_ERR_UNSUPPORTED` | -7 | The backend of the library does not have this kind of surface, or this function. |
