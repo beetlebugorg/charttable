@@ -645,6 +645,20 @@ test "a line with a pattern draws its image, and no plain line" {
     try std.testing.expectEqualStrings("teeth", n.built.missing_images[0]);
 }
 
+test "a line that lets light through has no piece over another" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const full = try drawKind(a, "line", "\"paint\": {\"line-width\": 8}", &one);
+    try expect(full.built.paint_spans[0].solid);
+    for ([_][]const u8{ "0.5", "[\"interpolate\", [\"linear\"], [\"zoom\"], 0, 1, 20, 1]" }) |opacity| {
+        const pale = try drawKind(a, "line", try std.fmt.allocPrint(a, "\"paint\": {{\"line-width\": 8, \"line-opacity\": {s}}}", .{opacity}), &one);
+        try expect(!pale.built.paint_spans[0].solid);
+        // Two bands, one at each side of the way
+        try expectEqual(2 * full.built.indices.len, pale.built.indices.len);
+    }
+}
+
 test "a line lies beside its way, has a gap, soft edges, and a place of its own" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -682,10 +696,12 @@ test "a line lies beside its way, has a gap, soft edges, and a place of its own"
 
     // Half a pixel is a pixel that is half as strong.
     const t = try drawKind(a, "line", "\"paint\": {\"line-width\": 0.5}", &one);
+    var side: f32 = 0;
     for (t.built.vertices) |v| {
-        try expectApprox(@as(f32, 0.5), std.math.hypot(v.ox, v.oy), 1e-3);
+        side = @max(side, std.math.hypot(v.ox, v.oy));
         try expectEqual(@as(u8, 128), v.fade_q);
     }
+    try expectApprox(@as(f32, 0.5), side, 1e-3);
 }
 
 test "a line with a pattern that cannot be read does not draw as a plain line" {

@@ -81,6 +81,9 @@ pub const Options = struct {
     gap_px: f32 = 0,
     /// Spec line-blur: over this many px an edge goes from full to nothing.
     blur_px: f32 = 0,
+    /// No piece of the line may lie over another at a bend, as the line lets light
+    /// through and would be darker there. It takes twice the triangles.
+    one_layer: bool = false,
     /// The share of the full color, for a line that is thinner than one pixel.
     strength: f32 = 1,
     /// A line whose shape moves with the zoom: its shape one zoom level below and
@@ -529,7 +532,8 @@ const Edge = struct {
 /// all inside or all outside, and on one side of the middle of the line, for a round end.
 const Band = struct { a: Edge, b: Edge };
 
-const MAX_BANDS = 8;
+/// Two bodies of three bands each, and in both a cut at the way and at the middle.
+const MAX_BANDS = 2 * (3 + 2);
 
 /// The edges of one body of a line, and the strength at each of them.
 fn bodyEdges(s: Shape, side: f64) [4]f64 {
@@ -546,10 +550,11 @@ fn edgeOf(now: f64, low: f64, high: f64, t: f64, strength: f64) Edge {
     return .{ .at = now * std.math.exp2(-types.wscaleS(slope) * t), .strength = strength, .slope = slope };
 }
 
-/// The bands of a line, or none when its way is its middle and its edges are hard.
+/// The bands of a line, or none when its way is its middle, its edges are hard, and its
+/// pieces may lie over each other.
 fn bandsOf(o: *const Options, out: *[MAX_BANDS]Band, middle: *Edge) []const Band {
     const now = Shape{ .width = o.width_px, .offset = o.offset_px, .gap = @max(0, o.gap_px), .blur = @max(0, o.blur_px) };
-    if (now.gap == 0 and now.blur == 0 and now.offset == 0) return &.{};
+    if (now.gap == 0 and now.blur == 0 and now.offset == 0 and !o.one_layer) return &.{};
     const ends = o.ends orelse Ends{ .low = now, .high = now, .t = 0 };
     const top = if (now.blur > 0) @min(1, now.width / 2 / now.blur) else 1;
     const strengths = [4]f64{ if (now.blur > 0) 0 else 1, top, top, if (now.blur > 0) 0 else 1 };
@@ -1113,10 +1118,10 @@ test "the inside of a bend beside its way is one corner, and the outside is full
     defer indices.deinit(gpa);
     // To the east, then to the south: the right of the way is inside.
     const way = [_]mvt.Point{ .{ .x = 0, .y = 0 }, .{ .x = 2048, .y = 0 }, .{ .x = 2048, .y = 2048 } };
-    for ([_]f32{ 10, -10 }) |offset| {
+    for ([_]f32{ 10, -10, 0 }) |offset| {
         verts.clearRetainingCapacity();
         indices.clearRetainingCapacity();
-        try layoutLine(gpa, &.{&way}, 4096, 1, 512, .{ .width_px = 4, .offset_px = offset, .join = .bevel }, &verts, &indices);
+        try layoutLine(gpa, &.{&way}, 4096, 1, 512, .{ .width_px = 4, .offset_px = offset, .one_layer = true, .join = .bevel }, &verts, &indices);
         var area: f64 = 0;
         for (0..indices.items.len / 3) |i| {
             var p: [3]Pt = undefined;
@@ -1129,7 +1134,8 @@ test "the inside of a bend beside its way is one corner, and the outside is full
         // Twice 256 px, less the corner inside, or with two sides of the eight-sided
         // figure around a circle of 10 px outside.
         const side = 2 * 10.0 * (std.math.sqrt2 - 1);
-        const middle: f64 = if (offset > 0) 512 - 20 else 512 + 2 * side;
+        // On its way, 4 px wide: the corner inside, and half of the one outside are gone.
+        const middle: f64 = if (offset > 0) 512 - 20 else if (offset < 0) 512 + 2 * side else 511.5;
         try std.testing.expectApproxEqAbs(4 * middle, area, 0.01);
     }
 }
@@ -1150,4 +1156,32 @@ test "a round end goes around the middle of the line" {
         try std.testing.expect(std.math.hypot(past, dy) < 4.001);
     }
     try std.testing.expectApproxEqAbs(@as(f32, 124), left, 0.05);
+}
+
+test "a line has room for each cut between its edges" {
+    // The gap grows from 0.2 to 17 px, so the middle comes to lie in one of the two
+    // lines, as their edges and the middle follow the zoom in their own way.
+    const shape = Options{ .width_px = 16.41, .offset_px = 16.13, .gap_px = 1.79, .blur_px = 7.82, .ends = .{
+        .low = .{ .width = 17.27, .offset = 16.74, .gap = 0.21, .blur = 7.73 },
+        .high = .{ .width = 8.04, .offset = 10.13, .gap = 17.25, .blur = 8.75 },
+        .t = 0.093,
+    } };
+    var out: [MAX_BANDS]Band = undefined;
+    var middle: Edge = undefined;
+    try std.testing.expectEqual(@as(usize, 9), bandsOf(&shape, &out, &middle).len);
+
+    var random = std.Random.DefaultPrng.init(57);
+    const r = random.random();
+    for (0..200_000) |_| {
+        var s: [3]Shape = undefined;
+        for (&s) |*x| x.* = .{ .width = r.float(f64) * 20, .offset = r.float(f64) * 40 - 20, .gap = r.float(f64) * 20, .blur = r.float(f64) * 10 };
+        const o = Options{
+            .width_px = @floatCast(s[0].width),
+            .offset_px = @floatCast(s[0].offset),
+            .gap_px = @floatCast(s[0].gap),
+            .blur_px = @floatCast(s[0].blur),
+            .ends = .{ .low = s[1], .high = s[2], .t = r.float(f64) },
+        };
+        for (bandsOf(&o, &out, &middle)) |b| try std.testing.expect(b.b.at > b.a.at);
+    }
 }
