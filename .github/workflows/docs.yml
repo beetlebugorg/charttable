@@ -58,7 +58,7 @@ jobs:
 
       # The action downloads the program of the release of its tag, checks
       # its SHA-256, and builds the site into _site/.
-      - uses: beetlebugorg/flight-manual@v1.0.0-alpha.11
+      - uses: beetlebugorg/flight-manual@v1.0.0-alpha.12
         with:
           args: -strict
           check: true
