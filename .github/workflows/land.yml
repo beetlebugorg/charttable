@@ -104,7 +104,7 @@ jobs:
         run: command -v tclsh > /dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq tcl > /dev/null; }
       - name: Restore the state of the lander
         if: steps.list.outputs.count != '0'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .git/charttable-land
           key: charttable-land-${{ github.run_id }}
@@ -188,7 +188,7 @@ jobs:
       # The failed commits (they do not land again) and the states of main.
       # The publish job saves them.
       - name: Restore the state of the lander
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .git/charttable-land
           key: charttable-land-${{ github.run_id }}
@@ -200,7 +200,7 @@ jobs:
       # checks build. The first run of a part takes the cache of the one
       # job of before.
       - name: Restore the build cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/zig-cache
           key: charttable-land-zig-${{ matrix.part }}-${{ github.run_id }}
@@ -280,7 +280,7 @@ jobs:
           path: handoff
         continue-on-error: true
       - name: Restore the state of the lander
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .git/charttable-land
           key: charttable-land-${{ github.run_id }}
