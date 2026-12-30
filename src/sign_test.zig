@@ -97,6 +97,11 @@ fn drawKind(a: std.mem.Allocator, kind: []const u8, body: []const u8, marks: []c
 
 /// The same, with `Assets.old_layout` for `old`.
 fn drawWith(a: std.mem.Allocator, old: bool, kind: []const u8, body: []const u8, marks: []const Mark) !Drawn {
+    return drawSplit(a, old, kind, body, marks, marks.len);
+}
+
+/// The same, with the marks from `split` in the next tile to the east.
+fn drawSplit(a: std.mem.Allocator, old: bool, kind: []const u8, body: []const u8, marks: []const Mark, split: usize) !Drawn {
     const px = try a.alloc(u8, 16 * 8 * 4);
     @memset(px, 255);
     const ink = try a.alloc(u8, 18 * 24 * 4);
@@ -121,11 +126,12 @@ fn drawWith(a: std.mem.Allocator, old: bool, kind: []const u8, body: []const u8,
             .tags = try a.dupe(u32, &.{ 0, @intCast(i) }),
         };
     }
-    const tile = mvt.Tile{ .layers = try a.dupe(mvt.Layer, &.{.{
+    var tiles: [2]mvt.Tile = undefined;
+    for (&tiles, [_][]mvt.Feature{ features[0..split], features[split..] }) |*t, some| t.* = .{ .layers = try a.dupe(mvt.Layer, &.{.{
         .name = "marks",
         .keys = &.{"kind"},
         .values = values,
-        .features = features,
+        .features = some,
     }}) };
     const json = try std.mem.concat(a, u8, &.{
         \\{"version": 8, "sources": {"s": {"type": "vector", "tiles": ["a"]}},
@@ -144,7 +150,7 @@ fn drawWith(a: std.mem.Allocator, old: bool, kind: []const u8, body: []const u8,
     }
     const id = coord.TileId{ .z = 10, .x = 300, .y = 400 };
     const rect = id.worldRect();
-    return .{ .built = try map.buildScene(a, style, &.{.{ .id = id, .tile = &tile }}, .{
+    return .{ .built = try map.buildScene(a, style, &.{ .{ .id = id, .tile = &tiles[0] }, .{ .id = .{ .z = id.z, .x = id.x + 1, .y = id.y }, .tile = &tiles[1] } }, .{
         .zoom = 10,
         .origin = .{ .x = rect.x0, .y = rect.y0 },
     }, .{ .sprite = sprite, .glyph_atlas = atlas, .old_layout = old }) };
@@ -745,6 +751,31 @@ test "the topmost layer gets its space first" {
     try expectEqual(types.Kind.symbol, both.built.ranges[0].kind);
     try expectEqual(types.Kind.text, both.built.ranges[1].kind);
     try expect(both.signs()[0].depth > both.letters()[0].depth);
+}
+
+test "the lower sort key gets its space first, also in the next tile" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "\"layout\": {\"text-field\": [\"to-string\", [\"get\", \"kind\"]], \"symbol-sort-key\": [\"get\", \"kind\"]}";
+    // Two places 11 px apart, with the edge of the tiles between them, and one far away.
+    const west = Mark{ .x = 4050, .y = 1000 };
+    const east = Mark{ .x = 40, .y = 1000 };
+    const at = [_]f64{ 4050, 4096 + 40 };
+    for ([_][2]f64{ .{ 17, 55 }, .{ 55, 17 } }, 0..) |heights, low| {
+        for ([_]bool{ false, true }) |old| {
+            var marks = [_]Mark{ .{ .x = 1000, .y = 3000, .depth = 30 }, west, east };
+            marks[1].depth = heights[0];
+            marks[2].depth = heights[1];
+            const d = try drawSplit(a, old, "symbol", body, &marks, 2);
+            // The low one, and the far one after it, in one range.
+            try expectEqual(@as(usize, 24), d.letters().len);
+            try expectEqual(@as(usize, 1), d.built.ranges.len);
+            const unit = 1.0 / (1024.0 * 4096.0);
+            try expectApprox(@as(f32, @floatCast(at[low] * unit)), d.letters()[0].x, 1e-7);
+            try expectApprox(@as(f32, @floatCast(1000 * unit)), d.letters()[12].x, 1e-7);
+        }
+    }
 }
 
 test "names that may overlap leave the rule of the signs as it is" {

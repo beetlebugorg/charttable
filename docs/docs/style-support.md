@@ -143,7 +143,7 @@ To draw an outline, add a `line` layer on the same source layer.
 |---|---|---|
 | `symbol-placement` | Yes: `point`, `line`, and `line-center`. `point` draws on point features only. | No |
 | `symbol-spacing` | Yes | No |
-| `symbol-sort-key` | Yes, inside one tile | Yes |
+| `symbol-sort-key` | Yes. In a layer with texts that do not overlap, across all tiles. In another layer, inside one tile. | Yes |
 | `symbol-z-order` | No effect. The topmost layer gets its space first, and a lower layer takes what is left. | No |
 | `symbol-avoid-edges` | Skipped | |
 

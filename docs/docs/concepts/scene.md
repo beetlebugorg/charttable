@@ -56,8 +56,8 @@ The tiles of most tools hold some geometry outside their bounds. The backend cut
 
 Labels of two tiles can overlap, so each build places the symbols of all its tiles together. The first symbol that gets a place keeps it:
 
-1. A symbol of an earlier layer of the style goes before a symbol of a later layer.
-2. In one layer, the tiles have a fixed order. In one tile, a lower `symbol-sort-key` goes first.
+1. A symbol of the topmost layer of the style goes first, and then one of the layer below it.
+2. In one layer, a lower `symbol-sort-key` goes first. In a layer with texts that do not overlap, this is so across all tiles, and in another layer inside one tile. Symbols with equal keys have a fixed order.
 
 A symbol that overlaps a placed one is not in the scene, unless the layer permits it with `icon-allow-overlap` or `text-allow-overlap`. The icon and the label of one feature get their places separately, so one can show without the other. They never push each other out.
 

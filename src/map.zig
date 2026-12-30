@@ -1097,11 +1097,20 @@ pub fn buildSceneWithRasters(
         const round_limit = if (is_line) numberOf(sl, "line-round-limit", arena, &layer_ctx, &out.eval_errors) else 0;
         const shaped = is_line and (sl.get("line-offset") != null or sl.get("line-gap-width") != null or sl.get("line-blur") != null);
 
-        for (tiles) |st| {
-            if (sl.source) |want| {
-                if (st.source.len > 0 and !std.mem.eql(u8, want, st.source)) continue;
-            }
-            const tl = st.tile.layer(source_layer) orelse continue;
+        // Texts of two tiles compete for one place, so their sort key holds across
+        // the tiles. Only `sorted` has them all; a build of one tile has its own.
+        const sorted = if (sl.kind == .symbol and sym.text_overlap == .never and sl.get("symbol-sort-key") != null and sl.get("text-field") != null)
+            try sortAcross(arena, sl, source_layer, tiles, progs, placement, sort_prop, view.zoom, &ctx, &out.eval_errors)
+        else
+            null;
+        var text_scratch: std.ArrayList(types.Quad) = .empty;
+        var text_paint_scratch: std.ArrayList(types.PaintVertex) = .empty;
+        const layer_quads_first: u32 = @intCast(quads.items.len);
+
+        const n_visits = if (sorted) |v| v.len else tiles.len;
+        for (0..n_visits) |visit| {
+            const st = tiles[if (sorted) |v| v[visit].tile else visit];
+            const tl = layerOf(st, sl, source_layer) orelse continue;
             // Resolve every program's key slots against THIS layer's key
             // table, once -- the whole point of compiling.
             progs.bind(tl);
@@ -1135,9 +1144,11 @@ pub fn buildSceneWithRasters(
             var icon_kind: types.Kind = .symbol;
             var pieces_left = line_patterns.max_pieces;
             const tile_verts_first = verts.items.len;
-            const tile_quads_first: u32 = @intCast(quads.items.len);
-            var text_scratch: std.ArrayList(types.Quad) = .empty;
-            var text_paint_scratch: std.ArrayList(types.PaintVertex) = .empty;
+            const tile_quads_first: u32 = if (sorted != null) layer_quads_first else @intCast(quads.items.len);
+            if (sorted == null) {
+                text_scratch.clearRetainingCapacity();
+                text_paint_scratch.clearRetainingCapacity();
+            }
             // Reference px per world unit at the view zoom (dash cutting).
             const px_per_unit = 512.0 * std.math.pow(f64, 2.0, view.zoom);
 
@@ -1154,45 +1165,10 @@ pub fn buildSceneWithRasters(
             // sort key; draw order within the layer is ascending key, and
             // each feature gets its own slice of the layer's depth band so
             // the opaque pre-pass preserves the same order.
-            const Admitted = struct { f: *const mvt.Feature, key: f64, seq: u32 };
-            var admitted: std.ArrayList(Admitted) = .empty;
-            for (tl.features) |*f| {
-                switch (sl.kind) {
-                    .fill => if (f.geom_type != .polygon) continue,
-                    .line => if (f.geom_type != .linestring and f.geom_type != .polygon) continue,
-                    .circle => if (f.geom_type != .point) continue,
-                    .symbol => if (placement.isLine()) {
-                        if (f.geom_type != .linestring and f.geom_type != .polygon) continue;
-                    } else if (f.geom_type != .point) continue,
-                    else => unreachable,
-                }
-                var mf = MvtFeature{ .layer = tl, .feature = f };
-                ctx.feature = mf.ref();
-                if (sl.filter) |flt| {
-                    const fields = MvtFields{ .layer = tl, .feature = f };
-                    const keep = if (progs.filter) |*fp|
-                        // A filter is a boolean expression; anything else is
-                        // a reject, exactly as evalFilter treats it.
-                        (fp.run(arena, &fields, view.zoom) orelse Value.false_).truthy()
-                    else
-                        eval_mod.evalFilter(arena, flt.root, &ctx);
-                    if (!keep) continue;
-                }
-                var key: f64 = 0;
-                if (sort_prop) |sp| {
-                    key = asNum(evalProp(arena, sp, &ctx, .{ .number = 0 }, &out.eval_errors), 0);
-                }
-                try admitted.append(arena, .{ .f = f, .key = key, .seq = @intCast(admitted.items.len) });
-            }
-            std.mem.sort(Admitted, admitted.items, {}, struct {
-                fn lt(_: void, x: Admitted, y: Admitted) bool {
-                    if (x.key != y.key) return x.key < y.key;
-                    return x.seq < y.seq; // stable: SENC order breaks ties
-                }
-            }.lt);
+            const admitted = if (sorted) |v| v[visit].features else try admit(arena, sl, tl, progs, placement, sort_prop, view.zoom, &ctx, &out.eval_errors);
 
-            const n_feat: f32 = @floatFromInt(admitted.items.len + 1);
-            for (admitted.items, 0..) |adm, rank| {
+            const n_feat: f32 = @floatFromInt(admitted.len + 1);
+            for (admitted, 0..) |adm, rank| {
                 const f = adm.f;
                 var mf = MvtFeature{ .layer = tl, .feature = f };
                 ctx.feature = mf.ref();
@@ -1395,6 +1371,9 @@ pub fn buildSceneWithRasters(
             }
 
             if (sl.kind == .symbol or line_pattern) {
+                // One range for the signs and one for the texts, however often the
+                // key goes from tile to tile.
+                if (sorted != null and visit + 1 < n_visits) continue;
                 const icon_count: u32 = @intCast(quads.items.len - tile_quads_first);
                 if (icon_count > 0) {
                     try ranges.append(arena, .{
@@ -1469,6 +1448,107 @@ pub fn buildSceneWithRasters(
     out.missing_images = missing.keys();
     out.missing_glyphs = missing_glyphs.keys();
     return out;
+}
+
+const Admitted = struct { f: *const mvt.Feature, key: f64, seq: u32 };
+
+/// The features of one tile that come one after the other in the order of a layer.
+const Visit = struct { tile: usize, features: []const Admitted };
+
+/// The layer of the tile that a layer of the style reads.
+fn layerOf(st: SourcedTile, sl: *const styles.Layer, source_layer: []const u8) ?*const mvt.Layer {
+    if (sl.source) |want| {
+        if (st.source.len > 0 and !std.mem.eql(u8, want, st.source)) return null;
+    }
+    return st.tile.layer(source_layer);
+}
+
+/// The features of one tile that a layer draws, by the sort key. `progs` are bound to `tl`.
+fn admit(
+    arena: std.mem.Allocator,
+    sl: *const styles.Layer,
+    tl: *const mvt.Layer,
+    progs: *LayerProgs,
+    placement: Placement,
+    sort_prop: anytype,
+    zoom: f64,
+    ctx: *eval_mod.Context,
+    errors: *usize,
+) ![]const Admitted {
+    var admitted: std.ArrayList(Admitted) = .empty;
+    for (tl.features) |*f| {
+        switch (sl.kind) {
+            .fill => if (f.geom_type != .polygon) continue,
+            .line => if (f.geom_type != .linestring and f.geom_type != .polygon) continue,
+            .circle => if (f.geom_type != .point) continue,
+            .symbol => if (placement.isLine()) {
+                if (f.geom_type != .linestring and f.geom_type != .polygon) continue;
+            } else if (f.geom_type != .point) continue,
+            else => unreachable,
+        }
+        var mf = MvtFeature{ .layer = tl, .feature = f };
+        ctx.feature = mf.ref();
+        if (sl.filter) |flt| {
+            const fields = MvtFields{ .layer = tl, .feature = f };
+            const keep = if (progs.filter) |*fp|
+                // A filter is a boolean expression; anything else is
+                // a reject, exactly as evalFilter treats it.
+                (fp.run(arena, &fields, zoom) orelse Value.false_).truthy()
+            else
+                eval_mod.evalFilter(arena, flt.root, ctx);
+            if (!keep) continue;
+        }
+        var key: f64 = 0;
+        if (sort_prop) |sp| {
+            key = asNum(evalProp(arena, sp, ctx, .{ .number = 0 }, errors), 0);
+        }
+        try admitted.append(arena, .{ .f = f, .key = key, .seq = @intCast(admitted.items.len) });
+    }
+    std.mem.sort(Admitted, admitted.items, {}, struct {
+        fn lt(_: void, x: Admitted, y: Admitted) bool {
+            if (x.key != y.key) return x.key < y.key;
+            return x.seq < y.seq; // stable: SENC order breaks ties
+        }
+    }.lt);
+    return admitted.items;
+}
+
+/// The features of all tiles by the sort key. One visit has the features of one tile, and
+/// a tile can have more visits. Equal keys keep the order of the tiles.
+fn sortAcross(
+    arena: std.mem.Allocator,
+    sl: *const styles.Layer,
+    source_layer: []const u8,
+    tiles: []const SourcedTile,
+    progs: *LayerProgs,
+    placement: Placement,
+    sort_prop: anytype,
+    zoom: f64,
+    ctx: *eval_mod.Context,
+    errors: *usize,
+) ![]const Visit {
+    const From = struct { feature: Admitted, tile: usize };
+    var all: std.ArrayList(From) = .empty;
+    for (tiles, 0..) |st, tile| {
+        const tl = layerOf(st, sl, source_layer) orelse continue;
+        progs.bind(tl);
+        for (try admit(arena, sl, tl, progs, placement, sort_prop, zoom, ctx, errors)) |f| try all.append(arena, .{ .feature = f, .tile = tile });
+    }
+    std.mem.sort(From, all.items, {}, struct {
+        fn lt(_: void, x: From, y: From) bool {
+            return x.feature.key < y.feature.key;
+        }
+    }.lt);
+    const features = try arena.alloc(Admitted, all.items.len);
+    for (all.items, features) |x, *f| f.* = x.feature;
+    var visits: std.ArrayList(Visit) = .empty;
+    var first: usize = 0;
+    for (all.items, 0..) |x, i| {
+        if (i + 1 < all.items.len and all.items[i + 1].tile == x.tile) continue;
+        try visits.append(arena, .{ .tile = x.tile, .features = features[first .. i + 1] });
+        first = i + 1;
+    }
+    return visits.items;
 }
 
 /// One raster layer: every tile of its source becomes a world-space quad
