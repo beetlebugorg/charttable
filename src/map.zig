@@ -389,8 +389,6 @@ pub const Assets = struct {
     glyph_atlas: ?*const glyphs.GlyphAtlas = null,
     /// Lays out signs and names as charttable did before it followed the
     /// standard here. Set it only for a style that was made for that:
-    /// - The lowest layer gets its space first. By the standard it is the
-    ///   topmost one, and a lower layer takes what is left.
     /// - Each sheet of letters counts as one of 24 px for an em. By the
     ///   standard a text has the size of the style, whatever its sheet has.
     /// - A name is as high as its ink, and not as its lines.
@@ -398,6 +396,9 @@ pub const Assets = struct {
     /// - `text-padding` is 0 when the style has none, and not 2.
     /// - Each letter draws with its halo, which can cover the letter before it.
     ///   With no `text-halo-color` it has the color of the background.
+    ///
+    /// The topmost layer gets its space first in both: a chart has the heights of
+    /// its bridges there, and a name under them takes what is left.
     old_layout: bool = false,
 };
 
@@ -923,7 +924,7 @@ pub fn buildSceneWithRasters(
         // The signs come last, and from the top: the first one that asks for
         // a space gets it. The ranges go back to the order of the style below.
         const signs = step >= n_layers;
-        const layer_i = if (signs and !assets.old_layout) 2 * n_layers - 1 - step else step % n_layers;
+        const layer_i = if (signs) 2 * n_layers - 1 - step else step % n_layers;
         const sl = &style.layers[layer_i];
         if ((sl.kind == .symbol) != signs) continue;
         if (!view.layers.admits(sl.kind)) continue;

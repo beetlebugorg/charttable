@@ -729,8 +729,10 @@ test "the topmost layer gets its space first" {
     // Only one of the two names has room: the upper one, with two letters.
     const names = pair("\"text-field\": \"4\"", "\"text-field\": \"48\"");
     try expectEqual(@as(usize, 12), (try draw(a, names, &one)).letters().len);
+    // The old layout does the same: the height of a bridge is in the topmost layer
+    // of a chart, and the name of a fog signal is in a lower one.
     const old = try drawWith(a, true, "symbol", names, &one);
-    try expectEqual(@as(usize, 6), old.letters().len);
+    try expectEqual(@as(usize, 12), old.letters().len);
 
     // A name gets its room before a sign under it, which goes...
     const d = try draw(a, pair("\"icon-image\": \"can\"", "\"text-field\": \"48\""), &one);
